@@ -149,7 +149,7 @@ async def recommendations(symbol: str) -> dict[str, Any]:
             "number_of_sell_ratings": cur["sell"] + cur["strongSell"],
         }
 
-    return await _cached(f"fh:recs:{sym}", TTL_RECS, loader)
+    return await _cached(f"fh:recs:v2:{sym}", TTL_RECS, loader)
 
 
 # ── Insider transactions ──────────────────────────────────────────
