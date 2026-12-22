@@ -1,0 +1,86 @@
+"""
+Financial Modeling Prep fallback for analyst price targets
+(https://financialmodelingprep.com, free tier: 250 calls/day).
+
+Yahoo (yfinance) is the primary source for price targets but blocks Render's
+egress IP, and Finnhub's price-target endpoint is premium-only. When
+``FMP_API_KEY`` is set, ``fundamentals.get_analyst_data`` fills the target
+fields from here whenever Yahoo returned none.
+
+Results are cached 12h (and only when non-empty) so a handful of tracked
+symbols stays far inside the daily quota. Nothing here raises: on any failure
+the caller just gets an empty dict.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import httpx
+
+from app.core.config import settings
+from app.core.logging import get_logger
+from app.services.control import get_redis
+
+logger = get_logger(__name__)
+
+BASE_URL = "https://financialmodelingprep.com/stable"
+TTL_TARGETS = 60 * 60 * 12
+
+_sem = asyncio.Semaphore(3)
+
+
+def enabled() -> bool:
+    return bool(settings.fmp_api_key)
+
+
+async def price_targets(symbol: str) -> dict[str, Any]:
+    """Analyst price-target range in the same keys get_analyst_data uses."""
+    if not enabled():
+        return {}
+    sym = symbol.upper()
+    key = f"fmp:targets:{sym}"
+
+    r = None
+    try:
+        r = await get_redis()
+        hit = await r.get(key)
+        if hit:
+            return json.loads(hit)
+    except Exception:  # noqa: BLE001 — cache is optional
+        r = None
+
+    try:
+        async with _sem:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.get(
+                    f"{BASE_URL}/price-target-consensus",
+                    params={"symbol": sym, "apikey": settings.fmp_api_key},
+                )
+        if resp.status_code != 200:
+            logger.warning("fmp_http_error", status=resp.status_code, symbol=sym)
+            return {}
+        rows = resp.json()
+    except Exception as e:  # noqa: BLE001 — best-effort fallback
+        logger.warning("fmp_request_failed", symbol=sym, error=str(e))
+        return {}
+
+    # FMP signals errors/limits with a dict body (e.g. {"Error Message": ...}).
+    if not isinstance(rows, list) or not rows:
+        return {}
+    row = rows[0]
+    out = {
+        "target_high": row.get("targetHigh"),
+        "target_low": row.get("targetLow"),
+        "target_mean": row.get("targetConsensus"),
+        "target_median": row.get("targetMedian"),
+    }
+    if not any(out.values()):
+        return {}
+    if r is not None:
+        try:
+            await r.set(key, json.dumps(out), ex=TTL_TARGETS)
+        except Exception:  # noqa: BLE001
+            pass
+    return out

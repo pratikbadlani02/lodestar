@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     # Yahoo blocks the deploy's egress IP (it does on Render). Free key at finnhub.io.
     finnhub_api_key: str = ""
 
+    # Financial Modeling Prep (optional): analyst price targets when Yahoo is
+    # blocked (Finnhub's price-target endpoint is premium). Free key at financialmodelingprep.com.
+    fmp_api_key: str = ""
+
     # ── Risk Management (HARD GUARDRAILS) ──────────────────────
     # These apply to BOTH paper and live trading.
     max_drawdown_pct: float = Field(default=5.0, ge=0.1, le=50.0)

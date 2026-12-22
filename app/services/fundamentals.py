@@ -20,7 +20,7 @@ import pandas as pd
 import yfinance as yf
 
 from app.core.logging import get_logger
-from app.services import finnhub
+from app.services import finnhub, fmp
 from app.services.control import get_redis
 
 logger = get_logger(__name__)
@@ -375,6 +375,11 @@ async def get_analyst_data(symbol: str) -> dict[str, Any]:
         fh = await finnhub.recommendations(sym)
         if fh:
             data = {**data, **fh}
+    # Still no price targets (Yahoo blocked; Finnhub's are premium) -> FMP.
+    if not data.get("target_mean") and fmp.enabled():
+        tg = await fmp.price_targets(sym)
+        if tg:
+            data = {**data, **tg}
     return data
 
 

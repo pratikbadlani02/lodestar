@@ -55,6 +55,8 @@ services:
         value: "false"
       - key: FINNHUB_API_KEY
         sync: false        # free key from finnhub.io (analyst/insider/earnings fallback)
+      - key: FMP_API_KEY
+        sync: false        # free key from financialmodelingprep.com (analyst price targets)
       - key: TRADING_ENABLED
         value: "false"     # flip to true after first successful deploy
       - key: STRATEGIES_ENABLED
