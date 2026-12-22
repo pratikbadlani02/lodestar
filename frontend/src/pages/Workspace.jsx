@@ -12,12 +12,13 @@ import { useMarket } from '../lib/MarketContext'
 import { fmt, fmtSigned, fmtSignedPct, fmtBig, signClass, fmtPrice, activeCurrency } from '../components/ui/format'
 import { Card, SectionHeader, Pill } from '../components/ui/primitives'
 
-const DEFAULT_WATCH = ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'AMZN', 'META', 'TSLA', 'SPY', 'QQQ']
+import { WATCH_DEFAULTS } from '../lib/marketDefaults'
 
 // ── Watchlist column ─────────────────────────────────────────────
 function WatchlistColumn() {
   const { symbol, setSymbol } = useSymbol()
   const { market } = useMarket()
+  const DEFAULT_WATCH = WATCH_DEFAULTS[market] || WATCH_DEFAULTS.us
   const [lists, setLists] = useState([])
   const [activeListId, setActiveListId] = useState(null)
   const [symbols, setSymbols] = useState(DEFAULT_WATCH)

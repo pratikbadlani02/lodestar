@@ -3,23 +3,24 @@
 
 import { useEffect, useState } from 'react'
 import { useSymbol } from '../lib/SymbolContext'
+import { useMarket } from '../lib/MarketContext'
+import { loadWatch, WATCH_EVENT } from '../lib/marketDefaults'
 import { api } from '../lib/api'
 import { fmt, fmtSignedPct } from './ui/format'
 import { useSymbolContextMenu } from './ui/ContextMenu'
 
-const FALLBACK = ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'AMZN', 'META', 'TSLA', 'SPY', 'QQQ']
-
-function loadSymbols() {
-  try {
-    const s = JSON.parse(localStorage.getItem('quant_railwatch_v1') || 'null')
-    if (Array.isArray(s) && s.length) return s
-  } catch {}
-  return FALLBACK
-}
-
 export default function Ticker() {
   const { setSymbol } = useSymbol()
-  const [symbols] = useState(loadSymbols)
+  const { market } = useMarket()
+  const [symbols, setSymbols] = useState(() => loadWatch(market))
+  // Follow the US/IN selector, and pick up edits made in the watch rail.
+  useEffect(() => {
+    const sync = () => { const next = loadWatch(market); setSymbols((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next)) }
+    sync()
+    window.addEventListener(WATCH_EVENT, sync)
+    return () => window.removeEventListener(WATCH_EVENT, sync)
+  }, [market])
+  useEffect(() => { setQuotes({}) }, [market])
   const [quotes, setQuotes] = useState({})
   const ctx = useSymbolContextMenu()
 

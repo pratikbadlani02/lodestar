@@ -5,6 +5,8 @@ import { api } from '../lib/api'
 import { Card, SectionHeader, PageShell, PageHeader } from '../components/ui/primitives'
 import { RadarCompare } from '../components/ui/charts'
 import { searchSymbols, typeLabel } from '../lib/symbolDirectory'
+import { useMarket, marketOf } from '../lib/MarketContext'
+import { COMPARE_DEFAULTS, defaultsFor } from '../lib/marketDefaults'
 
 // ── Symbol search box with ticker/company-name autocomplete ────────
 function AddSymbolSearch({ exclude, disabled, onAdd }) {
@@ -147,8 +149,17 @@ const ROWS = [
 export default function Compare() {
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
-  const initial = (params.get('symbols') || 'AAPL,MSFT,GOOGL').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
+  const { market } = useMarket()
+  const initial = (params.get('symbols') || defaultsFor(COMPARE_DEFAULTS, market)).split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
   const [symbols, setSymbols] = useState(initial)
+  // Switching market swaps a comparison made of the other market's tickers for
+  // that market's default set (mixed-currency comparisons are meaningless).
+  useEffect(() => {
+    if (symbols.length && symbols.some((s) => marketOf(s) !== market)) {
+      setSymbols(defaultsFor(COMPARE_DEFAULTS, market).split(','))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [market])
   const [profiles, setProfiles] = useState({})
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')

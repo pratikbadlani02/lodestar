@@ -6,6 +6,8 @@ import {
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { useSymbol } from '../lib/SymbolContext'
+import { useMarket } from '../lib/MarketContext'
+import { loadWatch, persistWatch, WATCH_EVENT } from '../lib/marketDefaults'
 import { useSymbolContextMenu } from '../components/ui/ContextMenu'
 import ChartWidget from '../components/ChartWidget'
 import SymbolHeader from '../components/SymbolHeader'
@@ -47,23 +49,19 @@ const fmtAgo = (ts) => {
   return `${Math.floor(h / 24)}d ago`
 }
 
-// Shared with the global WatchRail so both stay in sync.
-const STORAGE_KEY = 'quant_railwatch_v1'
-const DEFAULT_LIST = ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'AMZN', 'META', 'TSLA', 'SPY', 'QQQ']
-function loadSymbols() {
-  try {
-    const s = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
-    if (Array.isArray(s) && s.length) return s
-  } catch {}
-  return DEFAULT_LIST
-}
-function persistSymbols(arr) {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(arr)) } catch {}
-}
+// Shared with the global WatchRail (per market) so both stay in sync.
 
 // ── In-page watchlist panel ─────────────────────────────────────
 function Watchlist({ active, onSelect }) {
-  const [symbols, setSymbols] = useState(loadSymbols)
+  const { market } = useMarket()
+  const [symbols, setSymbols] = useState(() => loadWatch(market))
+  const persistSymbols = (arr) => persistWatch(market, arr)
+  useEffect(() => {
+    const sync = () => { const next = loadWatch(market); setSymbols((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next)) }
+    sync()
+    window.addEventListener(WATCH_EVENT, sync)
+    return () => window.removeEventListener(WATCH_EVENT, sync)
+  }, [market])
   const [quotes, setQuotes] = useState({})
   const [sparks, setSparks] = useState({})
   const [adding, setAdding] = useState(false)

@@ -6,28 +6,29 @@ import { useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Plus, X } from 'lucide-react'
 import { api } from '../lib/api'
 import { useSymbol } from '../lib/SymbolContext'
+import { useMarket } from '../lib/MarketContext'
+import { loadWatch, persistWatch, WATCH_EVENT } from '../lib/marketDefaults'
 import { fmt, fmtSignedPct } from './ui/format'
 import { Sparkline } from './ui/primitives'
 import { useSymbolContextMenu } from './ui/ContextMenu'
 
-const DEFAULT_LIST = ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'AMZN', 'META', 'TSLA', 'SPY', 'QQQ']
-const STORAGE_KEY = 'quant_railwatch_v1'
 const COLLAPSE_KEY = 'quant_rail_collapsed_v1'
 
-function loadSymbols() {
-  try {
-    const s = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
-    if (Array.isArray(s) && s.length) return s
-  } catch {}
-  return DEFAULT_LIST
-}
-function persistSymbols(arr) {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(arr)) } catch {}
-}
 
 export default function WatchRail() {
   const { symbol, setSymbol } = useSymbol()
-  const [symbols, setSymbols] = useState(loadSymbols)
+  const { market } = useMarket()
+  const [symbols, setSymbols] = useState(() => loadWatch(market))
+  const persistSymbols = (arr) => persistWatch(market, arr)
+
+  // Follow the US/IN selector (each market keeps its own list) and edits made
+  // elsewhere (e.g. the Stocks page panel).
+  useEffect(() => {
+    const sync = () => { const next = loadWatch(market); setSymbols((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next)) }
+    sync()
+    window.addEventListener(WATCH_EVENT, sync)
+    return () => window.removeEventListener(WATCH_EVENT, sync)
+  }, [market])
   const ctx = useSymbolContextMenu({ onRemove: (s) => removeSymbol(s) })
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem(COLLAPSE_KEY) === '1' } catch { return false }

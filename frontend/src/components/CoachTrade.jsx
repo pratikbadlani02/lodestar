@@ -9,6 +9,8 @@ import { api } from '../lib/api'
 import { Card, SectionHeader, Button, Pill, Alert, Input } from './ui/primitives'
 import Term from './Term'
 import { activeCurrency } from './ui/format'
+import { useMarket } from '../lib/MarketContext'
+import { SUGGESTION_DEFAULTS, defaultsFor } from '../lib/marketDefaults'
 
 // ─────────────────────────────────────────────────────────────────────────
 // Coach Mode — a beginner-safe guided trade. Fetches REAL analysis data
@@ -22,7 +24,6 @@ import { activeCurrency } from './ui/format'
 // tells you to trade. Used standalone (pages/Coach.jsx) and as ladder Rung 8.
 // ─────────────────────────────────────────────────────────────────────────
 
-const SUGGESTIONS = ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'AMZN', 'SPY']
 const PRACTICE_CASH = 10000
 const STOP_PCT = 0.10 // illustrative auto-exit distance
 
@@ -36,6 +37,8 @@ const money = (n) => activeCurrency() + Number(n || 0).toLocaleString(undefined,
 const round1 = (n) => (n == null ? null : Math.round(Number(n) * 10) / 10)
 
 export default function CoachTrade({ onComplete, onBack }) {
+  const { market } = useMarket()
+  const SUGGESTIONS = defaultsFor(SUGGESTION_DEFAULTS, market)
   const navigate = useNavigate()
   const [step, setStep] = useState(0) // 0 pick · 1 read · 2 checklist · 3 size · 4 confirm · 5 done
   const [symInput, setSymInput] = useState('')
