@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 from app.core.config import settings
+from app.core.markets import Market, detect_market
 from app.core.logging import get_logger
 from app.services.control import get_redis
 
@@ -61,6 +62,12 @@ _INSIDER_CODES = {"P": "Purchase", "S": "Sale"}
 
 def enabled() -> bool:
     return bool(settings.finnhub_api_key)
+
+
+def _us_only(symbol: str) -> bool:
+    """Finnhub's free plan covers US listings only — NSE/BSE symbols get a 403
+    every time, burning the 60 calls/min budget US symbols need."""
+    return detect_market(symbol) == Market.US
 
 
 async def _get_json(path: str, params: dict[str, Any]) -> Any:
@@ -110,6 +117,8 @@ async def _cached(key: str, ttl: int, loader) -> Any:
 async def recommendations(symbol: str) -> dict[str, Any]:
     """Latest buy/hold/sell counts + trend rows (Yahoo-shaped, newest first)."""
     sym = symbol.upper()
+    if not _us_only(sym):
+        return {}
 
     async def loader() -> dict[str, Any]:
         rows = await _get_json("stock/recommendation", {"symbol": sym})
@@ -156,6 +165,8 @@ async def recommendations(symbol: str) -> dict[str, Any]:
 async def insider_transactions(symbol: str) -> list[dict[str, Any]]:
     """Open-market insider buys/sells, shaped like yfinance's insider_transactions."""
     sym = symbol.upper()
+    if not _us_only(sym):
+        return []
 
     async def loader() -> list[dict[str, Any]]:
         start = (date.today() - timedelta(days=400)).isoformat()
@@ -190,6 +201,8 @@ async def insider_transactions(symbol: str) -> list[dict[str, Any]]:
 async def earnings_surprise(symbol: str) -> list[dict[str, Any]]:
     """Last reported quarters, oldest→newest, shaped like get_earnings_surprise."""
     sym = symbol.upper()
+    if not _us_only(sym):
+        return []
 
     async def loader() -> list[dict[str, Any]]:
         rows = await _get_json("stock/earnings", {"symbol": sym, "limit": 12})
@@ -214,6 +227,8 @@ async def earnings_surprise(symbol: str) -> list[dict[str, Any]]:
 # ── Upcoming earnings date ────────────────────────────────────────
 async def next_earnings(symbol: str) -> dict[str, Any] | None:
     sym = symbol.upper()
+    if not _us_only(sym):
+        return None
 
     async def loader() -> dict[str, Any]:
         today = date.today()
@@ -254,6 +269,8 @@ async def profile(symbol: str, full: bool = True) -> dict[str, Any]:
     ratios — enough for peer-percentile maths at half the API cost.
     """
     sym = symbol.upper()
+    if not _us_only(sym):
+        return {}
 
     async def loader() -> dict[str, Any]:
         m_payload = await _get_json("stock/metric", {"symbol": sym, "metric": "all"})

@@ -25,6 +25,13 @@ from app.services.control import get_redis
 
 logger = get_logger(__name__)
 
+# yfinance's default tz cache folder races when several threads create it at
+# once ("Failed to create TzCache ... File exists"); give it a fixed location.
+try:
+    yf.set_tz_cache_location("/tmp/py-yfinance")
+except Exception:  # noqa: BLE001 — older yfinance without the setter
+    pass
+
 
 # ── Cache TTLs (seconds) ──────────────────────────────────────────
 TTL_PROFILE = 60 * 60 * 24       # company profile rarely changes

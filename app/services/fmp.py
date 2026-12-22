@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 
 from app.core.config import settings
+from app.core.markets import Market, detect_market
 from app.core.logging import get_logger
 from app.services.control import get_redis
 
@@ -37,9 +38,9 @@ def enabled() -> bool:
 
 async def price_targets(symbol: str) -> dict[str, Any]:
     """Analyst price-target range in the same keys get_analyst_data uses."""
-    if not enabled():
-        return {}
     sym = symbol.upper()
+    if not enabled() or detect_market(sym) != Market.US:   # free plan: US only
+        return {}
     key = f"fmp:targets:{sym}"
 
     r = None
@@ -91,9 +92,9 @@ TTL_FLOAT = 60 * 60 * 24
 
 async def shares_float(symbol: str) -> dict[str, Any]:
     """Free-float and outstanding share counts (for short % of float)."""
-    if not enabled():
-        return {}
     sym = symbol.upper()
+    if not enabled() or detect_market(sym) != Market.US:   # free plan: US only
+        return {}
     key = f"fmp:float:{sym}"
 
     r = None

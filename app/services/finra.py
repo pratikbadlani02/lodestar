@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from app.core.logging import get_logger
+from app.core.markets import Market, detect_market
 
 logger = get_logger(__name__)
 
@@ -109,7 +110,7 @@ async def _ensure_table() -> None:
 async def short_interest(symbol: str) -> dict[str, Any]:
     """Latest FINRA short-interest row for a US symbol, or {} when unknown."""
     sym = symbol.upper()
-    if "." in sym or sym.startswith("^"):   # FINRA covers US-listed tickers only
+    if sym.startswith("^") or detect_market(sym) != Market.US:   # US-listed tickers only
         return {}
     await _ensure_table()
     row = _table.get(sym)
