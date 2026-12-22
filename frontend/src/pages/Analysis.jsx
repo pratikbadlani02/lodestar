@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft, Gauge, TrendingUp, TrendingDown, Activity, Shield,
   Target, Calendar, AlertTriangle, Newspaper, RefreshCw,
-  Layers, Users, Zap, BookmarkPlus, History, Trash2,
+  Layers, Users, Zap, BookmarkPlus, History, Trash2, Info,
 } from 'lucide-react'
 import {
   BarChart, Bar, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
@@ -39,9 +39,36 @@ const fmtBig = (v) => {
 const colorForPct = (v) => v == null ? 'text-ink-3' : v >= 0 ? 'text-up' : 'text-down'
 
 // ── Small building blocks ────────────────────────────────────────
-function Stat({ label, value, sub, cls = 'text-ink-1', big = false }) {
+// Where a number came from. Section sets it for everything inside; a Stat can
+// override it (e.g. the rating vs. the targets inside the analyst card).
+// `undefined` = not provided (no tooltip); `null` = no provider returned data.
+const SourceCtx = createContext(undefined)
+
+const sourceText = (source, label) => {
+  const body = source ? `Source: ${source}` : 'No data returned by any configured source'
+  return label ? `${label} — ${body}` : body
+}
+
+// Small ⓘ icon; the provider shows on hover so it doesn't take up layout space.
+function SourceTag({ source, label }) {
+  const text = sourceText(source, label)
   return (
-    <div className="bg-surf-1 border border-surf-2 rounded-lg p-3">
+    <span
+      title={text}
+      aria-label={text}
+      className={`inline-flex shrink-0 cursor-help ${source ? 'text-ink-5 hover:text-ink-3' : 'text-warn/70 hover:text-warn'}`}
+    >
+      <Info size={11} />
+    </span>
+  )
+}
+
+function Stat({ label, value, sub, cls = 'text-ink-1', big = false, source }) {
+  const ctx = useContext(SourceCtx)
+  const src = source !== undefined ? source : ctx
+  return (
+    <div className="bg-surf-1 border border-surf-2 rounded-lg p-3"
+         title={src === undefined ? undefined : sourceText(src)}>
       <div className="text-[11px] uppercase tracking-wider text-ink-4">{label}</div>
       <div className={`mt-1 font-mono ${big ? 'text-lg' : 'text-sm'} ${cls}`}>{value ?? '—'}</div>
       {sub && <div className="text-[10px] text-ink-4 mt-0.5">{sub}</div>}
@@ -304,15 +331,18 @@ function SnapshotPanel({ symbol, currentScore, currentPrice, snapshots, onSave, 
   )
 }
 
-function Section({ icon: Icon, title, children, action }) {
+function Section({ icon: Icon, title, children, action, source }) {
   return (
     <div className="bg-surf-1 border border-surf-2 rounded-xl overflow-hidden">
       <div className="flex items-center gap-2 px-4 py-2 bg-surf-0/40 border-b border-surf-2">
         {Icon && <Icon size={14} className="text-up" />}
         <h3 className="text-sm font-semibold text-ink-2">{title}</h3>
+        {source !== undefined && <SourceTag source={source} />}
         {action && <div className="ml-auto">{action}</div>}
       </div>
-      <div className="p-4">{children}</div>
+      <SourceCtx.Provider value={source}>
+        <div className="p-4">{children}</div>
+      </SourceCtx.Provider>
     </div>
   )
 }
@@ -359,7 +389,11 @@ function ReturnsTable({ returns = {}, bench = {}, benchSym = 'SPY' }) {
 // ── Analyst target range bar ─────────────────────────────────────
 function TargetBar({ low, mean, high, current }) {
   if (low == null || high == null || current == null || high === low) {
-    return <div className="text-ink-4 text-sm">No analyst targets available.</div>
+    return (
+      <div className="text-ink-4 text-sm">
+        No analyst price targets available for this symbol — none of the configured data sources cover it.
+      </div>
+    )
   }
   const min = Math.min(low, current)
   const max = Math.max(high, current)
@@ -509,6 +543,7 @@ export default function Analysis({ embedded = false }) {
   const drift = data?.post_earnings_drift
   const implied = data?.implied_move
   const insider = data?.insider_flow
+  const src = data?.sources || {}
 
   const dayChange = ret['1d']
   // Verdict ring/glow styles by score tier
@@ -576,6 +611,7 @@ export default function Analysis({ embedded = false }) {
               <div className="flex items-baseline gap-3 flex-wrap">
                 <h2 className="text-3xl font-display font-bold tracking-tight">{data.symbol}</h2>
                 <span className="text-ink-2 text-base">{profile.longName || profile.shortName}</span>
+                <SourceTag source={src.profile ?? null} label="Company profile" />
               </div>
               {profile.sector && (
                 <div className="text-xs text-ink-4 mt-1 flex items-center gap-2">
@@ -588,6 +624,7 @@ export default function Analysis({ embedded = false }) {
               )}
               <div className="flex items-baseline gap-4 mt-4">
                 <span className="text-4xl font-mono tabular font-bold text-ink-1">{activeCurrency()}{fmt(data.last_price)}</span>
+                <SourceTag source={src.price ?? null} label="Price" />
                 <span className={`font-mono tabular text-lg ${colorForPct(dayChange)}`}>
                   {dayChange == null ? '' : `${dayChange >= 0 ? '+' : ''}${fmt(dayChange)}%`}
                   <span className="text-xs text-ink-4 ml-2">today</span>
@@ -635,7 +672,7 @@ export default function Analysis({ embedded = false }) {
       {data && !data.error && (
         <>
           {/* Score breakdown */}
-          <Section icon={Gauge} title="Composite Score Breakdown">
+          <Section icon={Gauge} title="Composite Score Breakdown" source={src.composite}>
             <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
               {[
                 ['Value',     score.value],
@@ -674,17 +711,17 @@ export default function Analysis({ embedded = false }) {
           </Section>
 
           {/* Peer ranking */}
-          <Section icon={Users} title="Peer Ranking">
+          <Section icon={Users} title="Peer Ranking" source={peer?.source ?? src.profile ?? null}>
             <PeerRankPanel data={peer} />
           </Section>
 
           {/* Returns vs SPY */}
-          <Section icon={TrendingUp} title={`Returns vs ${data.benchmark_symbol || 'SPY'}`}>
+          <Section icon={TrendingUp} title={`Returns vs ${data.benchmark_symbol || 'SPY'}`} source={src.price}>
             <ReturnsTable returns={ret} bench={bench} benchSym={data.benchmark_symbol || 'SPY'} />
           </Section>
 
           {/* Technicals */}
-          <Section icon={Activity} title="Technical Indicators">
+          <Section icon={Activity} title="Technical Indicators" source={src.price}>
             <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-2">
               <Stat label={<Term id="trend">Trend</Term>} value={(tech.trend || '—').toUpperCase()}
                 cls={tech.trend === 'bullish' ? 'text-up' : tech.trend === 'bearish' ? 'text-down' : 'text-ink-2'} />
@@ -713,7 +750,7 @@ export default function Analysis({ embedded = false }) {
           </Section>
 
           {/* Risk */}
-          <Section icon={Shield} title="Risk & Volatility">
+          <Section icon={Shield} title="Risk & Volatility" source={src.price}>
             <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-2">
               <Stat label={<Term id="volatility">Vol (annualized)</Term>} value={fmtPct(risk.annualized_volatility_pct, 1)} />
               <Stat label={<Term id="sharpe">Sharpe</Term>} value={fmt(risk.sharpe)}
@@ -734,7 +771,7 @@ export default function Analysis({ embedded = false }) {
           </Section>
 
           {/* Analyst targets */}
-          <Section icon={Target} title="Analyst Price Targets">
+          <Section icon={Target} title="Analyst Price Targets" source={src.analyst_targets ?? null}>
             <TargetBar
               low={targets.target_low}
               mean={targets.target_mean}
@@ -749,21 +786,21 @@ export default function Analysis({ embedded = false }) {
                 sub={targets.target_high_upside_pct != null ? fmtSignedPct(targets.target_high_upside_pct) : ''} />
               <Stat label="Low Target" value={`${activeCurrency()}${fmt(targets.target_low)}`}
                 sub={targets.target_low_upside_pct != null ? fmtSignedPct(targets.target_low_upside_pct) : ''} />
-              <Stat label="Rating" value={(targets.recommendation_key || '—').toUpperCase()}
+              <Stat label="Rating" source={src.analyst_rating ?? null} value={(targets.recommendation_key || '—').toUpperCase()}
                 cls={['strong_buy', 'buy'].includes(targets.recommendation_key) ? 'text-up'
                   : ['sell', 'strong_sell'].includes(targets.recommendation_key) ? 'text-down' : 'text-ink-1'} />
-              <Stat label="# Analysts" value={targets.number_of_analysts ?? '—'} />
+              <Stat label="# Analysts" source={src.analyst_rating ?? null} value={targets.number_of_analysts ?? '—'} />
             </div>
           </Section>
 
           {/* Options-implied move */}
-          <Section icon={Zap} title="Options-Implied Move (next expiration)">
+          <Section icon={Zap} title="Options-Implied Move (next expiration)" source={src.implied_move ?? null}>
             <ImpliedMovePanel data={implied} last={data.last_price} />
           </Section>
 
           {/* Earnings surprise */}
           {surprise && (
-            <Section icon={Calendar} title="Earnings Surprise Track Record"
+            <Section icon={Calendar} title="Earnings Surprise Track Record" source={surprise?.source ?? null}
               action={
                 <span className="text-xs text-ink-3">
                   <span className="text-up">{surprise.beat_count}</span> beats ·{' '}
@@ -794,18 +831,18 @@ export default function Analysis({ embedded = false }) {
           )}
 
           {/* Post-earnings drift study */}
-          <Section icon={Activity} title="Post-Earnings Drift (historical)">
+          <Section icon={Activity} title="Post-Earnings Drift (historical)" source={src.earnings ?? null}>
             <DriftPanel data={drift} />
           </Section>
 
           {/* Short interest */}
           {short && (
-            <Section icon={AlertTriangle} title="Short Interest">
+            <Section icon={AlertTriangle} title="Short Interest" source={short?.source ?? null}>
               <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-2">
                 <Stat label="Short Ratio" value={fmt(short.shortRatio)}
                   sub={short.shortRatio > 5 ? 'elevated' : 'normal'} />
                 <Stat label="Days to Cover" value={fmt(short.shortRatio)} />
-                <Stat label="% of Float" value={short.shortPercentOfFloat != null ? fmtPct(short.shortPercentOfFloat * 100, 2) : '—'} />
+                <Stat label="% of Float" source={short?.float_source ? `${short.source} short interest ÷ float from ${short.float_source}` : (short?.source ?? null)} value={short.shortPercentOfFloat != null ? fmtPct(short.shortPercentOfFloat * 100, 2) : '—'} />
                 <Stat label="Shares Short" value={fmtBig(short.sharesShort)} />
                 <Stat label="Prior Month" value={fmtBig(short.sharesShortPriorMonth)} />
                 <Stat label="MoM Change" value={short.change_pct_vs_prior_month != null ? fmtSignedPct(short.change_pct_vs_prior_month, 1) : '—'}
@@ -815,20 +852,20 @@ export default function Analysis({ embedded = false }) {
           )}
 
           {/* Insider flow */}
-          <Section icon={Layers} title="Insider Transaction Flow">
+          <Section icon={Layers} title="Insider Transaction Flow" source={src.insider ?? null}>
             <InsiderFlowPanel data={insider} />
           </Section>
 
           {/* Seasonality */}
           {seasonality.length > 0 && (
-            <Section icon={Calendar} title="Monthly Seasonality (5-year)">
+            <Section icon={Calendar} title="Monthly Seasonality (5-year)" source={src.price}>
               <SeasonalityHeatmap months={seasonality} />
             </Section>
           )}
 
           {/* News */}
           {news.length > 0 && (
-            <Section icon={Newspaper} title="Recent Headlines">
+            <Section icon={Newspaper} title="Recent Headlines" source={src.news ?? null}>
               <div className="space-y-2">
                 {news.slice(0, 8).map((a) => (
                   <a key={a.id} href={a.url} target="_blank" rel="noreferrer"
@@ -844,7 +881,7 @@ export default function Analysis({ embedded = false }) {
           )}
 
           {/* Snapshot history */}
-          <Section icon={History} title="Score History (snapshots)">
+          <Section icon={History} title="Score History (snapshots)" source="Saved in this browser">
             <SnapshotPanel
               symbol={data.symbol}
               currentScore={score}

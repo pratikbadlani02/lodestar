@@ -434,6 +434,11 @@ async def get_analysis(
             payload["news"] = await _news_for_symbol(symbol, limit=10)
         except Exception:
             payload["news"] = []
+        if isinstance(payload.get("sources"), dict):
+            is_in = detect_market(symbol) == Market.IN
+            payload["sources"]["news"] = (
+                ("Yahoo Finance" if is_in else "Alpaca") if payload["news"] else None
+            )
     return payload
 
 

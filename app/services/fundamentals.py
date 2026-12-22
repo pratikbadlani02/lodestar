@@ -153,11 +153,13 @@ async def get_profile(symbol: str, full: bool = True) -> dict[str, Any]:
         cache_if=lambda d: bool(d.get("shortName") or d.get("marketCap") or d.get("trailingPE")),
     )
     # Yahoo blocked / empty -> key stats from Finnhub (free tier).
-    if not (data.get("shortName") or data.get("marketCap")) and finnhub.enabled():
+    if data.get("shortName") or data.get("marketCap"):
+        return {**data, "data_source": "Yahoo Finance"}
+    if finnhub.enabled():
         fh = await finnhub.profile(sym, full=full)
         if fh:
-            data = {**data, **{k: v for k, v in fh.items() if v is not None}}
-    return data
+            return {**data, **{k: v for k, v in fh.items() if v is not None}, "data_source": "Finnhub"}
+    return {**data, "data_source": None}
 
 
 # ── Fundamentals: financial statements + key ratios ───────────────
@@ -370,17 +372,22 @@ async def get_analyst_data(symbol: str) -> dict[str, Any]:
         f"fund:analyst:{sym}", TTL_ANALYSTS, loader,
         cache_if=lambda d: bool(d.get("target_mean") or d.get("recommendations") or d.get("rating_changes")),
     )
+    # Where each group of fields came from (surfaced as hover text in the UI).
+    rating_src = "Yahoo Finance" if (data.get("recommendations") or data.get("recommendation_key")) else None
+    target_src = "Yahoo Finance" if data.get("target_mean") else None
     # Yahoo blocked / empty -> fill the rating counts + trend from Finnhub.
     if not data.get("recommendations") and finnhub.enabled():
         fh = await finnhub.recommendations(sym)
         if fh:
             data = {**data, **fh}
+            rating_src = "Finnhub"
     # Still no price targets (Yahoo blocked; Finnhub's are premium) -> FMP.
     if not data.get("target_mean") and fmp.enabled():
         tg = await fmp.price_targets(sym)
         if tg:
             data = {**data, **tg}
-    return data
+            target_src = "Financial Modeling Prep"
+    return {**data, "sources": {"rating": rating_src, "targets": target_src}}
 
 
 # ── Institutional + insider holders ───────────────────────────────
@@ -524,17 +531,19 @@ async def get_earnings_surprise(symbol: str) -> dict[str, Any]:
         }
 
     data = await _cached(f"fund:surprise:{sym}", TTL_SURPRISE, loader, cache_if=lambda d: bool(d.get("history")))
+    source = "Yahoo Finance" if data.get("history") else None
     # Yahoo blocked / empty -> EPS actual-vs-estimate history from Finnhub.
     if not data.get("history") and finnhub.enabled():
         fh = await finnhub.earnings_surprise(sym)
         if fh:
+            source = "Finnhub"
             data = {
                 **data,
                 "beat_count": sum(1 for r in fh if (r.get("surprise") or 0) > 0),
                 "miss_count": sum(1 for r in fh if (r.get("surprise") or 0) < 0),
                 "history": fh[-12:],
             }
-    return data
+    return {**data, "source": source}
 
 
 async def get_short_interest(symbol: str) -> dict[str, Any]:
@@ -567,13 +576,13 @@ async def get_short_interest(symbol: str) -> dict[str, Any]:
         cache_if=lambda d: d.get("sharesShort") is not None,
     )
     if data.get("sharesShort") is not None:
-        return data
+        return {**data, "source": "Yahoo Finance", "float_source": "Yahoo Finance"}
 
     # Yahoo blocked / empty -> FINRA's public bi-monthly short-interest file,
     # with float / shares outstanding from FMP for the "% of float" figures.
     fr = await finra.short_interest(sym)
     if not fr:
-        return data
+        return {**data, "source": None, "float_source": None}
     fl = await fmp.shares_float(sym) if fmp.enabled() else {}
     cur, prior = fr["current"], fr.get("previous")
     float_sh, out_sh = fl.get("floatShares"), fl.get("sharesOutstanding")
@@ -593,6 +602,7 @@ async def get_short_interest(symbol: str) -> dict[str, Any]:
         "sharesOutstanding": out_sh,
         "change_pct_vs_prior_month": change,
         "source": "FINRA",
+        "float_source": "Financial Modeling Prep" if float_sh else None,
     }
 
 
@@ -629,9 +639,11 @@ async def get_holders(symbol: str) -> dict[str, Any]:
         f"fund:holders:{sym}", TTL_HOLDERS, loader,
         cache_if=lambda d: bool(d.get("insider_transactions") or d.get("institutional") or d.get("major")),
     )
+    insider_src = "Yahoo Finance" if data.get("insider_transactions") else None
     # Yahoo blocked / empty -> insider transactions from Finnhub (SEC Form 4).
     if not data.get("insider_transactions") and finnhub.enabled():
         fh = await finnhub.insider_transactions(sym)
         if fh:
             data = {**data, "insider_transactions": fh}
-    return data
+            insider_src = "Finnhub (SEC Form 4 filings)"
+    return {**data, "insider_source": insider_src}

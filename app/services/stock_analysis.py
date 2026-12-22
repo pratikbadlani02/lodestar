@@ -501,8 +501,30 @@ async def get_full_analysis(symbol: str, light: bool = False) -> dict[str, Any]:
     def _safe(v, fallback):
         return fallback if isinstance(v, Exception) else v
 
+    from app.core.markets import Market, detect_market
+
+    def _src(v) -> str | None:
+        return v.get("source") if isinstance(v, dict) else None
+
+    peers_v, drift_v, implied_v, insider_v = (
+        _safe(peer_ranking, {}), _safe(drift, {}), _safe(implied, {}), _safe(insider, {}),
+    )
+    # Provenance of each block, surfaced as hover text in the UI (None = no data).
+    sources = {
+        "price": "Yahoo Finance" if detect_market(sym) == Market.IN else "Alpaca",
+        "profile": (profile or {}).get("data_source"),
+        "analyst_rating": ((analysts or {}).get("sources") or {}).get("rating"),
+        "analyst_targets": ((analysts or {}).get("sources") or {}).get("targets"),
+        "insider": _src(insider_v),
+        "earnings": _src(drift_v),
+        "peers": _src(peers_v),
+        "implied_move": "Yahoo Finance" if implied_v.get("implied_move_pct") is not None else None,
+        "composite": "Calculated by Lodestar",
+    }
+
     return {
         "symbol": sym,
+        "sources": sources,
         "as_of": close.index[-1].isoformat(),
         "last_price": last,
         "profile": profile,
@@ -594,6 +616,7 @@ async def compute_peer_ranking(symbol: str, profile: dict[str, Any] | None) -> d
         })
 
     return {
+        "source": profile.get("data_source"),
         "sector": sector,
         "peer_count": len(peer_data),
         "peers": [p.get("symbol") for p in peer_data],
@@ -665,6 +688,7 @@ async def compute_post_earnings_drift(
         "events": events,
         "beat": summarise(beat_returns),
         "miss": summarise(miss_returns),
+        "source": surprise.get("source"),
     }
 
 
@@ -843,6 +867,7 @@ async def compute_insider_flow(symbol: str) -> dict[str, Any]:
         "window_6m": six_m,
         "window_1y": one_y,
         "verdict": verdict,
+        "source": holders.get("insider_source"),
     }
 
 
