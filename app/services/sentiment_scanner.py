@@ -288,7 +288,7 @@ async def run_scan(universe_key: str, symbols: list[str]) -> None:
         async def one(sym: str) -> dict[str, Any] | None:
             async with sem:
                 try:
-                    a = await analysis.get_full_analysis(sym)
+                    a = await analysis.get_full_analysis(sym, light=True)
                 except Exception as e:  # noqa: BLE001 — one bad symbol shouldn't sink the scan
                     logger.warning("scan_symbol_failed", symbol=sym, error=str(e))
                     return None

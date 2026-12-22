@@ -116,7 +116,9 @@ async def _cached(key: str, ttl: int, loader, cache_if=None):
 
 
 # ── Profile / key stats ───────────────────────────────────────────
-async def get_profile(symbol: str) -> dict[str, Any]:
+async def get_profile(symbol: str, full: bool = True) -> dict[str, Any]:
+    """Company profile / key stats. ``full=False`` (peer maths) lets the Finnhub
+    fallback skip its name/industry call."""
     sym = symbol.upper()
 
     def loader() -> dict[str, Any]:
@@ -146,7 +148,16 @@ async def get_profile(symbol: str) -> dict[str, Any]:
         ]
         return {"symbol": sym, **{k: _clean(info.get(k)) for k in keys}}
 
-    return await _cached(f"fund:profile:{sym}", TTL_PROFILE, loader)
+    data = await _cached(
+        f"fund:profile:{sym}", TTL_PROFILE, loader,
+        cache_if=lambda d: bool(d.get("shortName") or d.get("marketCap") or d.get("trailingPE")),
+    )
+    # Yahoo blocked / empty -> key stats from Finnhub (free tier).
+    if not (data.get("shortName") or data.get("marketCap")) and finnhub.enabled():
+        fh = await finnhub.profile(sym, full=full)
+        if fh:
+            data = {**data, **{k: v for k, v in fh.items() if v is not None}}
+    return data
 
 
 # ── Fundamentals: financial statements + key ratios ───────────────

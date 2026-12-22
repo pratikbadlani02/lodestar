@@ -35,8 +35,24 @@ TTL_INSIDER = 60 * 60 * 12
 TTL_SURPRISE = 60 * 60 * 6
 TTL_CALENDAR = 60 * 60 * 2
 
-# Free tier is 60 req/min: cap concurrency and retry politely on 429.
+# Free tier is 60 req/min: cap concurrency, space calls ~1s apart, and retry
+# politely on 429.
 _sem = asyncio.Semaphore(3)
+_MIN_INTERVAL = 1.0
+_slot_lock = asyncio.Lock()
+_next_slot = 0.0
+
+
+async def _pace() -> None:
+    """Reserve the next request slot so bursts never exceed ~60 calls/min."""
+    global _next_slot
+    loop = asyncio.get_running_loop()
+    async with _slot_lock:
+        now = loop.time()
+        wait = max(0.0, _next_slot - now)
+        _next_slot = max(now, _next_slot) + _MIN_INTERVAL
+    if wait:
+        await asyncio.sleep(wait)
 
 # Open-market insider trades only: P = purchase, S = sale. Awards (A), option
 # exercises (M), tax withholding (F), gifts (G) etc. say little about conviction.
@@ -54,6 +70,7 @@ async def _get_json(path: str, params: dict[str, Any]) -> Any:
     headers = {"X-Finnhub-Token": settings.finnhub_api_key}
     async with _sem:
         for attempt in range(3):
+            await _pace()
             try:
                 async with httpx.AsyncClient(timeout=15.0) as client:
                     resp = await client.get(f"{BASE_URL}/{path}", params=params, headers=headers)
@@ -111,7 +128,21 @@ async def recommendations(symbol: str) -> dict[str, Any]:
             for i, r in enumerate(rows)
         ]
         cur = trend[0]
+        n = sum(cur[k] for k in ("strongBuy", "buy", "hold", "sell", "strongSell"))
+        # Same 1 (strong buy) .. 5 (strong sell) scale Yahoo's recommendationMean uses.
+        mean = (
+            (cur["strongBuy"] * 1 + cur["buy"] * 2 + cur["hold"] * 3 + cur["sell"] * 4 + cur["strongSell"] * 5) / n
+            if n else None
+        )
+        key = (
+            None if mean is None else
+            "strong_buy" if mean <= 1.5 else "buy" if mean <= 2.5 else
+            "hold" if mean <= 3.5 else "sell" if mean <= 4.5 else "strong_sell"
+        )
         return {
+            "recommendation_mean": round(mean, 2) if mean is not None else None,
+            "recommendation_key": key,
+            "number_of_analysts": n or None,
             "recommendations": trend,
             "number_of_buy_ratings": cur["strongBuy"] + cur["buy"],
             "number_of_hold_ratings": cur["hold"],
@@ -201,3 +232,73 @@ async def next_earnings(symbol: str) -> dict[str, Any] | None:
         }
 
     return await _cached(f"fh:nextearn:{sym}", TTL_CALENDAR, loader) or None
+
+
+# ── Company profile / key stats ───────────────────────────────────
+TTL_PROFILE = 60 * 60 * 24
+
+
+def _mul(v: Any, k: float) -> float | None:
+    return float(v) * k if isinstance(v, (int, float)) else None
+
+
+def _pct(v: Any) -> float | None:
+    """Finnhub reports ratios as percentages (27.6); Yahoo as fractions (0.276)."""
+    return float(v) / 100.0 if isinstance(v, (int, float)) else None
+
+
+async def profile(symbol: str, full: bool = True) -> dict[str, Any]:
+    """Yahoo-shaped company profile built from /stock/metric (+ /stock/profile2).
+
+    ``full=False`` skips /stock/profile2 (name, industry, ...) and only pulls the
+    ratios — enough for peer-percentile maths at half the API cost.
+    """
+    sym = symbol.upper()
+
+    async def loader() -> dict[str, Any]:
+        m_payload = await _get_json("stock/metric", {"symbol": sym, "metric": "all"})
+        m = (m_payload or {}).get("metric") if isinstance(m_payload, dict) else None
+        if not m:
+            return {}
+        p = (await _get_json("stock/profile2", {"symbol": sym}) or {}) if full else {}
+        d2e = m.get("totalDebt/totalEquityQuarterly")
+        return {
+            "symbol": sym,
+            "shortName": p.get("name"),
+            "longName": p.get("name"),
+            "exchange": p.get("exchange"),
+            "industry": p.get("finnhubIndustry"),
+            "country": p.get("country"),
+            "website": p.get("weburl"),
+            "ipoExpectedDate": p.get("ipo"),
+            "currency": p.get("currency"),
+            # Finnhub reports market cap / shares / volume in millions.
+            "marketCap": _mul(m.get("marketCapitalization"), 1e6),
+            "enterpriseValue": _mul(m.get("enterpriseValue"), 1e6),
+            "sharesOutstanding": _mul(p.get("shareOutstanding"), 1e6),
+            "averageVolume": _mul(m.get("3MonthAverageTradingVolume"), 1e6),
+            "averageVolume10days": _mul(m.get("10DayAverageTradingVolume"), 1e6),
+            "trailingPE": m.get("peTTM"),
+            "forwardPE": m.get("forwardPE"),
+            "priceToBook": m.get("pbAnnual"),
+            "priceToSalesTrailing12Months": m.get("psTTM"),
+            "trailingEps": m.get("epsTTM"),
+            "beta": m.get("beta"),
+            "fiftyTwoWeekHigh": m.get("52WeekHigh"),
+            "fiftyTwoWeekLow": m.get("52WeekLow"),
+            "dividendYield": _pct(m.get("dividendYieldIndicatedAnnual")),
+            "payoutRatio": _pct(m.get("payoutRatioTTM")),
+            "profitMargins": _pct(m.get("netProfitMarginTTM")),
+            "grossMargins": _pct(m.get("grossMarginTTM")),
+            "operatingMargins": _pct(m.get("operatingMarginTTM")),
+            "returnOnEquity": _pct(m.get("roeTTM")),
+            "returnOnAssets": _pct(m.get("roaTTM")),
+            "revenueGrowth": _pct(m.get("revenueGrowthTTMYoy")),
+            "earningsGrowth": _pct(m.get("epsGrowthTTMYoy")),
+            "currentRatio": m.get("currentRatioQuarterly"),
+            "quickRatio": m.get("quickRatioQuarterly"),
+            # Yahoo expresses debt/equity as a percentage-style number (84.3, not 0.84).
+            "debtToEquity": d2e * 100 if isinstance(d2e, (int, float)) else None,
+        }
+
+    return await _cached(f"fh:profile:{sym}:{int(full)}", TTL_PROFILE, loader) or {}

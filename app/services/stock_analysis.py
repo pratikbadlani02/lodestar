@@ -448,9 +448,13 @@ def _composite_score(
 
 
 # ── Main orchestrator ─────────────────────────────────────────────
-async def get_full_analysis(symbol: str) -> dict[str, Any]:
+async def get_full_analysis(symbol: str, light: bool = False) -> dict[str, Any]:
+    """Full per-symbol analysis. ``light=True`` skips the peer ranking and the
+    options-based implied move (extra upstream calls the sentiment scanner never uses)."""
     sym = symbol.upper()
     df, df_bench, profile, analysts = await _gather(sym)
+    if profile and not profile.get("sector"):
+        profile = {**profile, "sector": _sector_of(sym)}
 
     if df.empty:
         return {"symbol": sym, "error": "No price history available."}
@@ -481,9 +485,12 @@ async def get_full_analysis(symbol: str) -> dict[str, Any]:
 
     # Layered analyses — run in parallel since each is independent.
     import asyncio
-    peer_task = compute_peer_ranking(sym, profile)
+    async def _skipped(fallback):
+        return fallback
+
+    peer_task = _skipped({"rankings": []}) if light else compute_peer_ranking(sym, profile)
     drift_task = compute_post_earnings_drift(sym, df)
-    implied_task = compute_implied_move(sym, last)
+    implied_task = _skipped({"implied_move_pct": None}) if light else compute_implied_move(sym, last)
     insider_task = compute_insider_flow(sym)
 
     peer_ranking, drift, implied, insider = await asyncio.gather(
@@ -514,6 +521,16 @@ async def get_full_analysis(symbol: str) -> dict[str, Any]:
     }
 
 
+def _sector_of(symbol: str) -> str | None:
+    """Sector for symbols in the curated peer lists (used when the data source
+    gives no Yahoo-style sector, e.g. the Finnhub fallback)."""
+    sym = symbol.upper()
+    for sector, members in SECTOR_PEERS.items():
+        if sym in members:
+            return sector
+    return None
+
+
 def _peers_for(sector: str | None, symbol: str) -> list[str]:
     """Return peer list for sector, excluding the target symbol."""
     if not sector:
@@ -537,14 +554,14 @@ async def compute_peer_ranking(symbol: str, profile: dict[str, Any] | None) -> d
 
     if not profile:
         return {"sector": None, "peers": [], "rankings": []}
-    sector = profile.get("sector")
+    sector = profile.get("sector") or _sector_of(symbol)
     peers = _peers_for(sector, symbol)
     if not peers:
         return {"sector": sector, "peers": [], "rankings": []}
 
     # Fetch all peer profiles in parallel — they're cached so subsequent calls are cheap.
     profiles = await asyncio.gather(
-        *[fund.get_profile(p) for p in peers],
+        *[fund.get_profile(p, full=False) for p in peers],
         return_exceptions=True,
     )
     peer_data: list[dict[str, Any]] = []
