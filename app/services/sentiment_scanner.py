@@ -308,7 +308,15 @@ async def run_scan(universe_key: str, symbols: list[str]) -> None:
             "count": len(picks),
             "picks": picks,
         }
-        await r.set(key, json.dumps(payload, default=str), ex=SCAN_TTL)
+        # If none of the Yahoo-backed signals (earnings / analyst / insider)
+        # came back for ANY pick, upstream was almost certainly blocked — cache
+        # briefly so the next visit retries instead of showing blanks for 15 min.
+        yahoo_ok = any(
+            (p["signals"].get(k) is not None) for p in picks for k in ("earnings", "analyst", "insider")
+        )
+        if picks and not yahoo_ok:
+            logger.warning("sentiment_scan_no_yahoo_signals", universe=universe_key, count=len(picks))
+        await r.set(key, json.dumps(payload, default=str), ex=SCAN_TTL if (yahoo_ok or not picks) else 120)
         logger.info("sentiment_scan_done", universe=universe_key, count=len(picks))
     except Exception as e:  # noqa: BLE001
         logger.error("sentiment_scan_failed", universe=universe_key, error=str(e))

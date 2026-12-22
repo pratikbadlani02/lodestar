@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     alpaca_data_url: str = "https://data.alpaca.markets"
     alpaca_live_confirmed: bool = False  # Must be explicitly set to enable live trading
 
+    # Finnhub (optional): fallback for analyst / insider / earnings data when
+    # Yahoo blocks the deploy's egress IP (it does on Render). Free key at finnhub.io.
+    finnhub_api_key: str = ""
+
     # ── Risk Management (HARD GUARDRAILS) ──────────────────────
     # These apply to BOTH paper and live trading.
     max_drawdown_pct: float = Field(default=5.0, ge=0.1, le=50.0)

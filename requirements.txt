@@ -23,6 +23,7 @@ apscheduler>=3.10.4
 pandas>=2.2.0
 numpy>=1.26.0
 yfinance>=0.2.40
+lxml>=5.0.0          # required by yfinance for earnings_dates
 
 # ── HTTP ──────────────────────────────────────────────
 httpx>=0.27.0

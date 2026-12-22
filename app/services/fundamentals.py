@@ -20,6 +20,7 @@ import pandas as pd
 import yfinance as yf
 
 from app.core.logging import get_logger
+from app.services import finnhub
 from app.services.control import get_redis
 
 logger = get_logger(__name__)
@@ -241,7 +242,7 @@ async def get_earnings_history(symbol: str) -> dict[str, Any]:
             "upcoming": _df_to_records(dates.head(8) if dates is not None and not dates.empty else None),
         }
 
-    return await _cached(f"fund:earn:hist:{sym}", TTL_EARNINGS, loader)
+    return await _cached(f"fund:earn:hist:{sym}", TTL_EARNINGS, loader, cache_if=lambda d: bool(d.get("history") or d.get("upcoming")))
 
 
 async def get_earnings_calendar(symbols: list[str]) -> list[dict[str, Any]]:
@@ -297,7 +298,18 @@ async def get_earnings_calendar(symbols: list[str]) -> list[dict[str, Any]]:
 
     # Don't cache an all-empty result: a transient upstream failure shouldn't
     # keep the calendar blank for the full TTL after Yahoo recovers.
-    return await _cached(key, TTL_CALENDAR, loader, cache_if=bool)
+    rows = await _cached(key, TTL_CALENDAR, loader, cache_if=bool)
+    # Fill symbols Yahoo returned nothing for (blocked) from Finnhub.
+    if finnhub.enabled():
+        have = {r.get("symbol") for r in rows}
+        missing = [s for s in syms if s not in have][:40]
+        if missing:
+            extra = await asyncio.gather(*[finnhub.next_earnings(s) for s in missing])
+            rows = sorted(
+                [*rows, *[e for e in extra if e]],
+                key=lambda x: (x.get("earnings_date") or "9999"),
+            )
+    return rows
 
 
 # ── Analyst recommendations + price targets ───────────────────────
@@ -315,7 +327,21 @@ async def get_analyst_data(symbol: str) -> dict[str, Any]:
             ratings = t.upgrades_downgrades
         except Exception:
             ratings = None
+        recs_tail = _df_to_records(recs.tail(12) if recs is not None and not recs.empty else None)
+        # Latest-period analyst rating counts. yfinance returns the trend
+        # newest-first ("0m", "-1m", ...), so the "0m" row (or, failing that,
+        # the first row) is the current month. The sentiment scanner scores the
+        # buy ratio from these, so they must be present on the payload.
+        latest = next((r for r in recs_tail if r.get("period") == "0m"), recs_tail[0] if recs_tail else None)
+        counts: dict[str, Any] = {}
+        if latest:
+            counts = {
+                "number_of_buy_ratings": (latest.get("strongBuy") or 0) + (latest.get("buy") or 0),
+                "number_of_hold_ratings": latest.get("hold") or 0,
+                "number_of_sell_ratings": (latest.get("sell") or 0) + (latest.get("strongSell") or 0),
+            }
         return {
+            **counts,
             "symbol": sym,
             "recommendation_mean": _clean(info.get("recommendationMean")),
             "recommendation_key": _clean(info.get("recommendationKey")),
@@ -324,11 +350,21 @@ async def get_analyst_data(symbol: str) -> dict[str, Any]:
             "target_low": _clean(info.get("targetLowPrice")),
             "target_mean": _clean(info.get("targetMeanPrice")),
             "target_median": _clean(info.get("targetMedianPrice")),
-            "recommendations": _df_to_records(recs.tail(12) if recs is not None and not recs.empty else None),
+            "recommendations": recs_tail,
             "rating_changes": _df_to_records(ratings.head(25) if ratings is not None and not ratings.empty else None),
         }
 
-    return await _cached(f"fund:analyst:{sym}", TTL_ANALYSTS, loader)
+    # Don't cache an empty payload (Yahoo block / rate limit) for the full TTL.
+    data = await _cached(
+        f"fund:analyst:{sym}", TTL_ANALYSTS, loader,
+        cache_if=lambda d: bool(d.get("target_mean") or d.get("recommendations") or d.get("rating_changes")),
+    )
+    # Yahoo blocked / empty -> fill the rating counts + trend from Finnhub.
+    if not data.get("recommendations") and finnhub.enabled():
+        fh = await finnhub.recommendations(sym)
+        if fh:
+            data = {**data, **fh}
+    return data
 
 
 # ── Institutional + insider holders ───────────────────────────────
@@ -471,7 +507,18 @@ async def get_earnings_surprise(symbol: str) -> dict[str, Any]:
             "history": records[-12:],
         }
 
-    return await _cached(f"fund:surprise:{sym}", TTL_SURPRISE, loader)
+    data = await _cached(f"fund:surprise:{sym}", TTL_SURPRISE, loader, cache_if=lambda d: bool(d.get("history")))
+    # Yahoo blocked / empty -> EPS actual-vs-estimate history from Finnhub.
+    if not data.get("history") and finnhub.enabled():
+        fh = await finnhub.earnings_surprise(sym)
+        if fh:
+            data = {
+                **data,
+                "beat_count": sum(1 for r in fh if (r.get("surprise") or 0) > 0),
+                "miss_count": sum(1 for r in fh if (r.get("surprise") or 0) < 0),
+                "history": fh[-12:],
+            }
+    return data
 
 
 async def get_short_interest(symbol: str) -> dict[str, Any]:
@@ -531,4 +578,13 @@ async def get_holders(symbol: str) -> dict[str, Any]:
             "insider_transactions": _df_to_records(insiders.head(30) if insiders is not None and not insiders.empty else None),
         }
 
-    return await _cached(f"fund:holders:{sym}", TTL_HOLDERS, loader)
+    data = await _cached(
+        f"fund:holders:{sym}", TTL_HOLDERS, loader,
+        cache_if=lambda d: bool(d.get("insider_transactions") or d.get("institutional") or d.get("major")),
+    )
+    # Yahoo blocked / empty -> insider transactions from Finnhub (SEC Form 4).
+    if not data.get("insider_transactions") and finnhub.enabled():
+        fh = await finnhub.insider_transactions(sym)
+        if fh:
+            data = {**data, "insider_transactions": fh}
+    return data
