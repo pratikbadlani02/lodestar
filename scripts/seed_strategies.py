@@ -1,4 +1,10 @@
 """Seed default strategies — creates 3 paused strategies on first run."""
+import sys
+from pathlib import Path
+
+# Allow `python scripts/<name>.py` from the repo root (puts the repo on sys.path).
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import asyncio
 from decimal import Decimal
 

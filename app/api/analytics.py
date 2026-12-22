@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_db
 from app.core.logging import get_logger
 from app.core.models import AccountSnapshot, Alert, OptimizerRun, StrategyPerformance
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_admin
 from app.services.audit import audit
 from app.services.risk_analytics import compute_portfolio_risk
 
@@ -155,7 +155,7 @@ optimizer_router = APIRouter(prefix="/optimizer", tags=["Optimizer"])
 async def create_optimizer_run(
     payload: OptimizerCreate,
     db: AsyncSession = Depends(get_db),
-    user: str = Depends(get_current_user),
+    user: str = Depends(require_admin),
 ) -> dict:
     run = OptimizerRun(
         name=payload.name,

@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_db
 from app.core.models import Backtest, BacktestStatus, BacktestTrade
 from app.core.schemas import BacktestCreate, BacktestRead, BacktestTradeRead
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_admin
 from app.services.audit import audit
 from app.services.event_backtester import EVENT_REGISTRY
 from app.services.mm_backtester import MM_REGISTRY
@@ -23,7 +23,7 @@ router = APIRouter(prefix="/backtests", tags=["Backtests"])
 async def create_backtest(
     payload: BacktestCreate,
     db: AsyncSession = Depends(get_db),
-    user: str = Depends(get_current_user),
+    user: str = Depends(require_admin),
 ) -> Backtest:
     if (payload.strategy_type not in STRATEGY_REGISTRY
             and payload.strategy_type not in CROSS_SECTIONAL_REGISTRY
@@ -103,7 +103,7 @@ async def get_trades(
 async def delete_backtest(
     backtest_id: UUID,
     db: AsyncSession = Depends(get_db),
-    user: str = Depends(get_current_user),
+    user: str = Depends(require_admin),
 ) -> None:
     result = await db.execute(select(Backtest).where(Backtest.id == backtest_id))
     bt = result.scalar_one_or_none()

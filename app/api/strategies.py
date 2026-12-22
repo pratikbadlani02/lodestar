@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_db
 from app.core.models import Strategy, StrategyStatus
 from app.core.schemas import StrategyCreate, StrategyRead, StrategyUpdate
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_admin
 from app.services.audit import audit
 from app.services.event_backtester import EVENT_REGISTRY, list_event_strategies
 from app.services.mm_backtester import MM_REGISTRY, list_mm_strategies
@@ -44,7 +44,7 @@ async def list_all(
 async def create(
     payload: StrategyCreate,
     db: AsyncSession = Depends(get_db),
-    user: str = Depends(get_current_user),
+    user: str = Depends(require_admin),
 ) -> Strategy:
     if not _known_type(payload.strategy_type):
         raise HTTPException(status_code=400, detail="Unknown strategy_type.")
@@ -86,7 +86,7 @@ async def update(
     strategy_id: UUID,
     payload: StrategyUpdate,
     db: AsyncSession = Depends(get_db),
-    user: str = Depends(get_current_user),
+    user: str = Depends(require_admin),
 ) -> Strategy:
     result = await db.execute(select(Strategy).where(Strategy.id == strategy_id))
     s = result.scalar_one_or_none()
@@ -122,7 +122,7 @@ async def update(
 async def delete(
     strategy_id: UUID,
     db: AsyncSession = Depends(get_db),
-    user: str = Depends(get_current_user),
+    user: str = Depends(require_admin),
 ) -> None:
     result = await db.execute(select(Strategy).where(Strategy.id == strategy_id))
     s = result.scalar_one_or_none()

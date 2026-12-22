@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_db
 from app.core.models import Order, OrderStatus
 from app.core.schemas import OrderCreate, OrderRead
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_admin
 from app.services.execution import execute_order, sync_order_status
 
 router = APIRouter(prefix="/orders", tags=["Orders"])
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/orders", tags=["Orders"])
 async def submit(
     payload: OrderCreate,
     db: AsyncSession = Depends(get_db),
-    user: str = Depends(get_current_user),
+    user: str = Depends(require_admin),
 ) -> Order:
     """Submit a manual order (goes through full risk check)."""
     order = await execute_order(
@@ -77,7 +77,7 @@ async def get_order(
 async def sync(
     order_id: UUID,
     db: AsyncSession = Depends(get_db),
-    user: str = Depends(get_current_user),
+    user: str = Depends(require_admin),
 ) -> Order:
     """Force-sync order status from broker."""
     result = await db.execute(select(Order).where(Order.id == order_id))

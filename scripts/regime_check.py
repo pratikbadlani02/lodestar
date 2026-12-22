@@ -1,3 +1,7 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 #!/usr/bin/env python3
 """Market-regime check: decides whether to lean TREND-FOLLOWING (the saved
 MACD 8/26/9 strategy) or BUY & HOLD, based on SPY trend, realized volatility,

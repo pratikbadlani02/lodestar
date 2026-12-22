@@ -1,7 +1,10 @@
 """WebSocket endpoint for real-time updates and Alpaca webhook receiver."""
-from fastapi import APIRouter, Depends, Request, WebSocket, WebSocketDisconnect
+import hmac
+
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.db import get_db
 from app.core.logging import get_logger
 from app.core.models import WebhookEvent
@@ -36,6 +39,14 @@ async def alpaca_webhook(
     Alpaca webhook receiver.
     Persists the event and broadcasts order updates to connected dashboards.
     """
+    # Fail closed: without a configured secret the endpoint is disabled, so
+    # unauthenticated callers can't persist/broadcast forged order events.
+    if not settings.webhook_secret:
+        raise HTTPException(status_code=503, detail="Webhook receiver disabled (WEBHOOK_SECRET not set)")
+    supplied = request.headers.get("x-webhook-secret", "")
+    if not hmac.compare_digest(supplied.encode(), settings.webhook_secret.encode()):
+        raise HTTPException(status_code=401, detail="Invalid webhook secret")
+
     payload = await request.json()
     event_type = payload.get("event", "unknown")
 

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_db
 from app.core.markets import Market, detect_market, get_market, list_markets
 from app.core.models import OHLCV
+from app.core.security import get_current_user
 from app.services import fundamentals as fund
 from app.services import india_market as india
 from app.services import stock_analysis as analysis
@@ -65,8 +66,9 @@ async def trigger_fetch(
     timeframe: str = "1Day",
     lookback_days: int = 365,
     db: AsyncSession = Depends(get_db),
+    _: str = Depends(get_current_user),
 ) -> dict:
-    """Force-refresh OHLCV from broker."""
+    """Force-refresh OHLCV from broker (requires login — it writes to the DB and spends broker quota)."""
     count = await fetch_and_store_bars(db, symbol=symbol, timeframe=timeframe, lookback_days=lookback_days)
     return {"symbol": symbol.upper(), "bars_stored": count}
 
@@ -365,6 +367,9 @@ async def get_crypto_snapshots(
     sym_list = [s.strip() for s in symbols.split(",") if s.strip()]
     if not sym_list:
         raise HTTPException(status_code=400, detail="No symbols provided")
+    bad = [s for s in sym_list if "/" not in s]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Crypto symbols use the form BTC/USD (got {', '.join(bad)})")
     broker = get_broker()
     try:
         return {"snapshots": await broker.get_crypto_snapshots(sym_list)}
@@ -378,6 +383,8 @@ async def get_crypto_bars(
     timeframe: str = "1Day",
     days: int = Query(default=180, ge=1, le=3650),
 ) -> dict:
+    if "/" not in symbol:
+        raise HTTPException(status_code=400, detail=f"Crypto symbols use the form BTC/USD (got {symbol})")
     broker = get_broker()
     start = datetime.now(timezone.utc) - timedelta(days=days)
     try:

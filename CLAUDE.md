@@ -18,7 +18,7 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload          # API + scheduler on :8000, hot reload
 alembic upgrade head                   # apply DB migrations (needs DATABASE_URL reachable)
 alembic revision -m "description"      # create a new migration
-python scripts/seed_strategies.py      # seed the 3 default strategies (PAUSED)
+python scripts/seed_strategies.py      # seed the 3 default strategies (PAUSED); works from the repo root
 ```
 
 Frontend (React + Vite, in `frontend/`):
@@ -125,6 +125,12 @@ When adding a new strategy family, add its registry membership and the matching 
   Toggle via the `/api/control` endpoints. `emergency_liquidate_all` (execution.py)
   cancels all orders and closes all positions.
 - **Strategies are created PAUSED**; a global `strategies_enabled` flag gates all ticks.
+- **Roles** — `admin` can do everything; `viewer` is read-only. Every state-changing trading
+  route (orders, strategies, backtests, optimizer, `/api/control/*`) uses `require_admin`;
+  watchlists and price alerts stay open to any logged-in user. `POST /api/market/fetch/*`
+  requires login. Unknown `/api/*` paths return a JSON 404 (they never fall through to the SPA).
+- **Webhook receiver** — `POST /api/webhooks/alpaca` is disabled unless `WEBHOOK_SECRET` is set;
+  callers must then send it as the `X-Webhook-Secret` header.
 - **Audit log** — every sensitive action (order submit/reject, kill switch, liquidate,
   login) is written to `audit_log` via `services/audit.py`.
 

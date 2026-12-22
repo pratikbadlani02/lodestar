@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     alpaca_data_url: str = "https://data.alpaca.markets"
     alpaca_live_confirmed: bool = False  # Must be explicitly set to enable live trading
 
+    # Shared secret for POST /api/webhooks/alpaca (sent as X-Webhook-Secret).
+    # Empty = endpoint disabled, so nobody can inject fake order events.
+    webhook_secret: str = ""
+
     # Finnhub (optional): fallback for analyst / insider / earnings data when
     # Yahoo blocks the deploy's egress IP (it does on Render). Free key at finnhub.io.
     finnhub_api_key: str = ""
