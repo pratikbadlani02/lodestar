@@ -20,7 +20,7 @@ import pandas as pd
 import yfinance as yf
 
 from app.core.logging import get_logger
-from app.services import finnhub, fmp
+from app.services import finnhub, finra, fmp
 from app.services.control import get_redis
 
 logger = get_logger(__name__)
@@ -562,7 +562,38 @@ async def get_short_interest(symbol: str) -> dict[str, Any]:
         data["change_pct_vs_prior_month"] = _clean(change_pct)
         return {"symbol": sym, **data}
 
-    return await _cached(f"fund:short:{sym}", TTL_SHORT_INTEREST, loader)
+    data = await _cached(
+        f"fund:short:{sym}", TTL_SHORT_INTEREST, loader,
+        cache_if=lambda d: d.get("sharesShort") is not None,
+    )
+    if data.get("sharesShort") is not None:
+        return data
+
+    # Yahoo blocked / empty -> FINRA's public bi-monthly short-interest file,
+    # with float / shares outstanding from FMP for the "% of float" figures.
+    fr = await finra.short_interest(sym)
+    if not fr:
+        return data
+    fl = await fmp.shares_float(sym) if fmp.enabled() else {}
+    cur, prior = fr["current"], fr.get("previous")
+    float_sh, out_sh = fl.get("floatShares"), fl.get("sharesOutstanding")
+    change = fr.get("change_pct")
+    if change is None and cur is not None and prior not in (None, 0):
+        change = (cur - prior) / prior * 100
+    return {
+        "symbol": sym,
+        "sharesShort": cur,
+        "sharesShortPriorMonth": prior,
+        "sharesShortPreviousMonthDate": None,
+        "shortRatio": fr.get("days_to_cover"),
+        "shortPercentOfFloat": (cur / float_sh) if float_sh else None,
+        "shortPercentSharesOut": (cur / out_sh) if out_sh else None,
+        "dateShortInterest": fr.get("settlement"),
+        "floatShares": float_sh,
+        "sharesOutstanding": out_sh,
+        "change_pct_vs_prior_month": change,
+        "source": "FINRA",
+    }
 
 
 async def get_holders(symbol: str) -> dict[str, Any]:
