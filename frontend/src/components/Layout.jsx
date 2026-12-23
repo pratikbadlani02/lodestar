@@ -23,6 +23,9 @@ import StatusBar from './StatusBar'
 import ShortcutHelp from './ShortcutHelp'
 import ErrorBoundary from './ErrorBoundary'
 
+// Routes whose page already renders a watchlist (the global rail would duplicate it).
+const PAGES_WITH_OWN_WATCHLIST = ['/stocks', '/workspace']
+
 const SIDEBAR_COLLAPSED_KEY = 'quant_sidebar_collapsed_v1'
 const NAV_GROUPS_COLLAPSED_KEY = 'quant_nav_groups_collapsed_v1'
 
@@ -101,6 +104,12 @@ export default function Layout() {
 
   // Close the mobile drawer when the route changes.
   useEffect(() => { setMobileNavOpen(false) }, [location.pathname])
+
+  // Stocks and Workspace embed their own watchlist; showing the global rail too
+  // put two copies of the same list on one screen.
+  const hasOwnWatchlist = PAGES_WITH_OWN_WATCHLIST.some(
+    (p) => location.pathname === p || location.pathname.startsWith(p + '/'),
+  )
 
   // Lock body scroll while the mobile drawer is open.
   useEffect(() => {
@@ -344,7 +353,7 @@ export default function Layout() {
         </div>
       </aside>
 
-      {authed && <div className="hidden lg:flex"><WatchRail /></div>}
+      {authed && !hasOwnWatchlist && <div className="hidden lg:flex"><WatchRail /></div>}
 
       <main className="flex-1 flex flex-col overflow-hidden min-w-0">
         <TopBar onMenuOpen={() => setMobileNavOpen(true)} />
