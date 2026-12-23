@@ -139,6 +139,17 @@ function computeMACD(data, fast = 12, slow = 26, sig = 9) {
   return { macdLine: macdRaw, signalLine, histogram }
 }
 
+// The oscillator panes are linked to the main chart by *bar index* (logical
+// range). RSI/MACD have warm-up bars with no value, so their series start
+// later than the candles and every index would be shifted — syncing then
+// rescaled the main chart (candles squashed into a sliver). Giving each series
+// one point per candle (value-less "whitespace" for the warm-up) keeps all
+// panes on the same index axis.
+function alignToCandles(points, candles) {
+  const byTime = new Map(points.map((p) => [p.time, p]))
+  return candles.map((c) => byTime.get(c.time) || { time: c.time })
+}
+
 function computeHA(candles) {
   let prevOpen = candles[0].open, prevClose = candles[0].close
   return candles.map((c, i) => {
@@ -295,6 +306,7 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
   const lastBars       = useRef([])
   const drawingHandlerRef = useRef(null)
   const syncingRef     = useRef(false)
+  const muteRef        = useRef(0)   // >0 while oscillator data is being (re)loaded
 
   // ── State ─────────────────────────────────────────────────────────────────
   const [candleIdx,         setCandleIdx]         = useState(4)  // default 1D
@@ -318,6 +330,29 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
 
   const hasRsi  = activeIndicators.has('rsi14')
   const hasMacd = activeIndicators.has('macd')
+
+  // A pane that receives its first data emits a bogus visible range of its own
+  // (a one-bar window at the right edge), and the sync handler used to forward
+  // that into the main chart — squashing the candles into a sliver. Hold syncing
+  // off while panes are (re)loaded; the returned release() lifts it two frames
+  // later, after the chart's deferred range events have fired.
+  const muteSync = () => {
+    muteRef.current += 1
+    return () => requestAnimationFrame(() => requestAnimationFrame(() => { muteRef.current -= 1 }))
+  }
+
+  // Push the main chart's visible bar range into the oscillator panes without
+  // echoing it back through the sync handler.
+  const copyRangeToPanes = () => {
+    const range = chartRef.current?.timeScale().getVisibleLogicalRange()
+    if (!range) return
+    syncingRef.current = true
+    try {
+      rsiChartRef.current?.timeScale().setVisibleLogicalRange(range)
+      macdChartRef.current?.timeScale().setVisibleLogicalRange(range)
+    } catch { /* a pane with no data yet has no time scale to set */ }
+    finally { syncingRef.current = false }
+  }
 
   // ── Effect: mount/unmount ────────────────────────────────────────────────
   useEffect(() => {
@@ -387,7 +422,7 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
       // lightweight-charts fires this with null when a pane has no range yet
       // (e.g. an RSI/MACD pane just got created) — passing null into
       // setVisibleLogicalRange throws "Cannot read properties of null".
-      if (syncingRef.current || range == null) return
+      if (muteRef.current > 0 || syncingRef.current || range == null) return
       syncingRef.current = true
       charts.forEach(c => {
         if (c === chart) return
@@ -516,16 +551,16 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
       if (active.has(key)) addOverlay(key, candles)
     })
 
+    const releaseMute = muteSync()
+
     // RSI
     if (rsiLineRef.current) {
       if (active.has('rsi14')) {
         const rsiData = computeRSI(candles)
-        rsiLineRef.current.setData(rsiData)
-        // Overbought / Oversold static lines
-        const obData = rsiData.map(d => ({ time: d.time, value: 70 }))
-        const osData = rsiData.map(d => ({ time: d.time, value: 30 }))
-        rsiObRef.current?.setData(obData)
-        rsiOsRef.current?.setData(osData)
+        rsiLineRef.current.setData(alignToCandles(rsiData, candles))
+        // Overbought / Oversold static lines (full width, like the candles)
+        rsiObRef.current?.setData(candles.map(c => ({ time: c.time, value: 70 })))
+        rsiOsRef.current?.setData(candles.map(c => ({ time: c.time, value: 30 })))
       } else {
         rsiLineRef.current.setData([])
         rsiObRef.current?.setData([])
@@ -537,9 +572,9 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
     if (macdLineRef.current) {
       if (active.has('macd')) {
         const { macdLine, signalLine, histogram } = computeMACD(candles)
-        macdLineRef.current.setData(macdLine)
-        macdSignalRef.current?.setData(signalLine)
-        macdHistRef.current?.setData(histogram)
+        macdLineRef.current.setData(alignToCandles(macdLine, candles))
+        macdSignalRef.current?.setData(alignToCandles(signalLine, candles))
+        macdHistRef.current?.setData(alignToCandles(histogram, candles))
       } else {
         macdLineRef.current.setData([])
         macdSignalRef.current?.setData([])
@@ -552,9 +587,10 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
       // will be refreshed by compare logic independently
     }
 
+    // The main chart is the source of truth for the visible range; panes follow.
     chart?.timeScale().fitContent()
-    rsiChartRef.current?.timeScale().fitContent()
-    macdChartRef.current?.timeScale().fitContent()
+    copyRangeToPanes()
+    releaseMute()
   }, [chartType, activeIndicators, removeOverlay, addOverlay, compareActive])
 
   // ── loadData ─────────────────────────────────────────────────────────────
@@ -684,16 +720,15 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
       if (activeIndicators.has(key)) addOverlay(key, candles)
     })
 
+    const releaseMute = muteSync()
+
     // RSI
     if (rsiLineRef.current) {
       if (activeIndicators.has('rsi14')) {
         const rsiData = computeRSI(candles)
-        rsiLineRef.current.setData(rsiData)
-        const obData = rsiData.map(d => ({ time: d.time, value: 70 }))
-        const osData = rsiData.map(d => ({ time: d.time, value: 30 }))
-        rsiObRef.current?.setData(obData)
-        rsiOsRef.current?.setData(osData)
-        rsiChartRef.current?.timeScale().fitContent()
+        rsiLineRef.current.setData(alignToCandles(rsiData, candles))
+        rsiObRef.current?.setData(candles.map(c => ({ time: c.time, value: 70 })))
+        rsiOsRef.current?.setData(candles.map(c => ({ time: c.time, value: 30 })))
       } else {
         rsiLineRef.current.setData([])
         rsiObRef.current?.setData([])
@@ -705,16 +740,19 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
     if (macdLineRef.current) {
       if (activeIndicators.has('macd')) {
         const { macdLine, signalLine, histogram } = computeMACD(candles)
-        macdLineRef.current.setData(macdLine)
-        macdSignalRef.current?.setData(signalLine)
-        macdHistRef.current?.setData(histogram)
-        macdChartRef.current?.timeScale().fitContent()
+        macdLineRef.current.setData(alignToCandles(macdLine, candles))
+        macdSignalRef.current?.setData(alignToCandles(signalLine, candles))
+        macdHistRef.current?.setData(alignToCandles(histogram, candles))
       } else {
         macdLineRef.current.setData([])
         macdSignalRef.current?.setData([])
         macdHistRef.current?.setData([])
       }
     }
+    // Show the same bars as the main chart in the pane that was just filled —
+    // never the other way round (that is what used to rescale the main chart).
+    copyRangeToPanes()
+    releaseMute()
   }, [activeIndicators, removeOverlay, addOverlay])
 
   // ── Effect: settings — log scale ─────────────────────────────────────────
