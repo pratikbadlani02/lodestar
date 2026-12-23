@@ -8,6 +8,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useMarket, marketOf } from './MarketContext'
+import { symbolFromLocation } from './urlSymbol'
 
 const RECENTS_KEY = 'quant_symbol_recents_v1'
 const ACTIVE_KEY = 'quant_active_symbol_v1'
@@ -29,6 +30,9 @@ const SymbolContext = createContext({
 
 export function SymbolProvider({ children }) {
   const [symbol, setSymbolState] = useState(() => {
+    // The address bar wins over the stored symbol (browser refresh / shared link).
+    const fromUrl = symbolFromLocation()
+    if (fromUrl) { try { localStorage.setItem(ACTIVE_KEY, fromUrl) } catch {} ; return fromUrl }
     try { return localStorage.getItem(ACTIVE_KEY) || 'AAPL' } catch { return 'AAPL' }
   })
   const [recents, setRecents] = useState(loadRecents)

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft, Gauge, TrendingUp, TrendingDown, Activity, Shield,
@@ -496,15 +496,17 @@ export default function Analysis({ embedded = false }) {
     setSnapshotMap(next); persistSnapshots(next)
   }
 
+  const reqId = useRef(0)   // only the latest request may update the page
   async function load() {
+    const id = ++reqId.current
     setLoading(true); setError('')
     try {
       const r = await api.getAnalysis(symbol)
-      setData(r)
+      if (id === reqId.current) setData(r)
     } catch (e) {
-      setError(e.message || 'Failed to load analysis')
+      if (id === reqId.current) setError(e.message || 'Failed to load analysis')
     } finally {
-      setLoading(false)
+      if (id === reqId.current) setLoading(false)
     }
   }
 

@@ -8,6 +8,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { setActiveCurrency } from '../components/ui/format'
+import { symbolFromLocation } from './urlSymbol'
 
 const MARKET_KEY = 'quant_market_v1'
 
@@ -24,6 +25,15 @@ export const MARKETS = {
 }
 
 function loadMarket() {
+  // A symbol in the URL decides the market (a link to RELIANCE.NS opens in India
+  // mode) — otherwise the first render would use the stored market and
+  // format prices in the wrong currency.
+  const fromUrl = symbolFromLocation()
+  if (fromUrl) {
+    const m = marketOf(fromUrl)
+    try { localStorage.setItem(MARKET_KEY, m) } catch {}
+    return m
+  }
   try {
     const v = localStorage.getItem(MARKET_KEY)
     return v && MARKETS[v] ? v : 'us'

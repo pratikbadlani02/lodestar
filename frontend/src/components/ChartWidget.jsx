@@ -558,17 +558,22 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
   }, [chartType, activeIndicators, removeOverlay, addOverlay, compareActive])
 
   // ── loadData ─────────────────────────────────────────────────────────────
+  const loadReq = useRef(0)   // only the latest load may draw (symbol/range can change mid-flight)
   const loadData = useCallback(async (sym, days, alpacaTf, dbTf, isIntraday, indicatorsSet) => {
     if (!sym) return
+    const reqId = ++loadReq.current
+    const stale = () => reqId !== loadReq.current
     setLoading(true)
     try {
       let resp = await api.getOhlcv(sym, days, dbTf)
+      if (stale()) return
       let bars = (resp?.bars ?? []).sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0))
 
       // Seed if needed
       if (isIntraday ? bars.length === 0 : bars.length < days * 0.55) {
         try { await api.fetchMarket(sym, days, alpacaTf) } catch {}
         resp = await api.getOhlcv(sym, days, dbTf)
+        if (stale()) return
         bars = (resp?.bars ?? []).sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0))
       }
 
@@ -591,9 +596,9 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
 
       applyData(candles, indicatorsSet)
     } catch (err) {
-      console.error('ChartWidget loadData error:', err)
+      if (!stale()) console.error('ChartWidget loadData error:', err)
     } finally {
-      setLoading(false)
+      if (!stale()) setLoading(false)
     }
   }, [applyData])
 

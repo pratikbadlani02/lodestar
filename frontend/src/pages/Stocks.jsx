@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { useSymbol } from '../lib/SymbolContext'
-import { useMarket } from '../lib/MarketContext'
+import { useMarket, marketOf } from '../lib/MarketContext'
 import { loadWatch, persistWatch, WATCH_EVENT } from '../lib/marketDefaults'
 import { useSymbolContextMenu } from '../components/ui/ContextMenu'
 import ChartWidget from '../components/ChartWidget'
@@ -451,6 +451,7 @@ function LowerSection({ symbol, news, newsLoading, orders }) {
 export default function Stocks() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { symbol, setSymbol } = useSymbol()
+  const { market, setMarket } = useMarket()
   const pollRef = useRef(null)
 
   // Active research tab is the source-of-truth in the URL (?tab=). The chips in
@@ -459,11 +460,16 @@ export default function Stocks() {
 
   // URL ?symbol= → context (once), then keep URL in sync as symbol changes
   // (preserving the active tab).
+  // Runs on mount and whenever the URL's symbol changes (e.g. an in-app link to
+  // /stocks?symbol=NVDA while already on this page); the selector follows the
+  // symbol's market so prices aren't shown in the wrong currency.
+  const urlSymbol = searchParams.get('symbol')?.toUpperCase()
   useEffect(() => {
-    const urlSym = searchParams.get('symbol')?.toUpperCase()
-    if (urlSym && urlSym !== symbol) setSymbol(urlSym)
+    if (!urlSymbol) return
+    if (urlSymbol !== symbol) setSymbol(urlSymbol)
+    if (marketOf(urlSymbol) !== market) setMarket(marketOf(urlSymbol))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [urlSymbol])
   useEffect(() => {
     const urlSym = searchParams.get('symbol')?.toUpperCase()
     if (symbol && symbol !== urlSym) {
@@ -482,9 +488,11 @@ export default function Stocks() {
   const [news, setNews] = useState([])
   const [newsLoading, setNewsLoading] = useState(false)
 
+  const snapSym = useRef(symbol)   // symbol the page is on *now*; late replies for others are dropped
   const loadSnap = useCallback(async (sym) => {
     try {
       const res = await api.getSnapshots(sym)
+      if (snapSym.current !== sym) return
       const s = res?.snapshots?.[sym]
       if (!s) { setSnap(null); return }
       const price = s.latestTrade?.p ?? s.dailyBar?.c ?? null
@@ -501,6 +509,7 @@ export default function Stocks() {
 
   // Snapshot polling
   useEffect(() => {
+    snapSym.current = symbol
     setSnap(null)
     loadSnap(symbol)
     if (pollRef.current) clearInterval(pollRef.current)
@@ -510,22 +519,32 @@ export default function Stocks() {
 
   // Profile (key stats)
   useEffect(() => {
+    let cancelled = false
     setProfile(null)
-    api.getProfile(symbol).then((p) => setProfile(p || null)).catch(() => setProfile(null))
+    api.getProfile(symbol).then((p) => { if (!cancelled) setProfile(p || null) }).catch(() => { if (!cancelled) setProfile(null) })
+    return () => { cancelled = true }
   }, [symbol])
 
   // News
   useEffect(() => {
+    let cancelled = false
     setNewsLoading(true)
-    api.getNews(symbol, 14).then((r) => setNews(r.articles || [])).catch(() => setNews([])).finally(() => setNewsLoading(false))
+    api.getNews(symbol, 14)
+      .then((r) => { if (!cancelled) setNews(r.articles || []) })
+      .catch(() => { if (!cancelled) setNews([]) })
+      .finally(() => { if (!cancelled) setNewsLoading(false) })
+    return () => { cancelled = true }
   }, [symbol])
 
   // Account (positions + orders)
   useEffect(() => {
+    let cancelled = false
     Promise.allSettled([api.getPositions(), api.listOrders(60)]).then(([pos, ord]) => {
+      if (cancelled) return
       if (pos.status === 'fulfilled') setPositions(pos.value || [])
       if (ord.status === 'fulfilled') setOrders(ord.value || [])
     })
+    return () => { cancelled = true }
   }, [symbol])
 
   const position = positions.find((p) => (p.symbol || '').toUpperCase() === symbol)
