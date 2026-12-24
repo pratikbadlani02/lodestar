@@ -93,19 +93,24 @@ it (see `DEPLOY.md` for the keep-alive pinger).
    `OptionsBacktestEngine` (Black-Scholes priced).
 3. **Event-driven / PEAD** (`services/event_backtester.py`, `EVENT_REGISTRY`) →
    `EventBacktestEngine` (uses earnings surprises from `services/fundamentals.py`).
-4. **Multi-symbol regular strategies** → `SignalPortfolioEngine` (one shared cash pool).
+4. **Multi-symbol regular strategies** → `SignalPortfolioEngine` (one shared cash pool; same exit rules,
+   warm-up and costs as the single-symbol engine, via the shared `ExitRules`; sizes each position at
+   `position_size_pct` of equity if that param is set, else equity ÷ `max_positions`).
 5. **Single-symbol regular strategies** → per-symbol `create_engine`
    (`services/backtester.py`).
 
 When adding a new strategy family, add its registry membership and the matching branch here.
 
-**Exit rules & warm-up (single-symbol engine).** A strategy's params may carry
+**Exit rules & warm-up (single- and multi-symbol engines).** A strategy's params may carry
 `stop_loss_pct`, `take_profit_pct`, `trailing_stop_pct` and `max_hold_days` (calendar days) —
 the same names as the `Strategy` columns that `services/position_monitor.py` enforces live,
 so backtest and live behave alike. `POST /api/strategies` copies a strategy's own defaults
 into those columns. Rules are off unless set. `run_backtest` also loads indicator warm-up
 bars before `start_date` and passes `eval_start`, so trading (and metrics) start on
 `start_date`.
+
+`python scripts/check_engine_parity.py` (no DB needed) verifies a one-symbol run is identical through both
+engines; run it after changing either one.
 
 **Trading costs.** Every engine except options charges slippage and commission per fill via
 `services/costs.py` (`CostModel`). Set `slippage_bps`, `commission_per_trade` ($ per fill) and

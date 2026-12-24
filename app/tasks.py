@@ -498,16 +498,22 @@ async def run_backtest(backtest_id: UUID) -> dict:
             if bt.strategy_type in _REG and len(bt.symbols) > 1:
                 from app.services.signal_portfolio_backtester import SignalPortfolioEngine
                 data: dict = {}
+                # Load indicator warm-up before start_date (as the single-symbol path does) so
+                # trading starts on start_date instead of wasting the first `required_bars` bars.
+                warm_days = int(get_strategy(bt.strategy_type, bt.params).required_bars * 1.6) + 10
+                fetch_start = bt.start_date - timedelta(days=max(60, warm_days))
+                eval_from = pd.Timestamp(bt.start_date)
+                eval_from = eval_from.tz_localize("UTC") if eval_from.tzinfo is None else eval_from.tz_convert("UTC")
                 for symbol in bt.symbols:
-                    await fetch_and_store_bars(db, symbol=symbol, timeframe="1Day", start=bt.start_date - timedelta(days=60))
-                    sdf = await get_bars_df(db, symbol=symbol, timeframe="1d", start=bt.start_date, end=bt.end_date)
-                    if len(sdf) >= 50:
+                    await fetch_and_store_bars(db, symbol=symbol, timeframe="1Day", start=fetch_start)
+                    sdf = await get_bars_df(db, symbol=symbol, timeframe="1d", start=fetch_start, end=bt.end_date)
+                    if int((pd.to_datetime(sdf["time"], utc=True) >= eval_from).sum()) >= 50:
                         data[symbol] = sdf
                 if len(data) < 2:
                     bt.status = BacktestStatus.FAILED; bt.error = "Need ≥2 symbols with data"; await db.commit(); return {"status": "failed"}
                 engine = SignalPortfolioEngine(bt.strategy_type, bt.params, bt.initial_capital,
                                                **CostModel.from_params(bt.params).engine_kwargs())
-                res = await asyncio.to_thread(lambda: engine.run(data))
+                res = await asyncio.to_thread(lambda: engine.run(data, eval_start=bt.start_date))
                 await _persist(res)
                 return {"status": "completed", "return_pct": float(bt.total_return_pct)}
 

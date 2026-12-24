@@ -11,8 +11,16 @@ never requires selling another — a BUY just draws from available cash, a SELL
 frees cash back for the next signal. Capital is reused to keep more of it
 working (maximize utilization), holding up to `max_positions` names at once.
 
-Sizing: each new position targets equity / max_positions dollars, capped by
-available cash. Round trips are real (P/L = (exit−entry)×qty) and reconcile.
+Sizing: each new position targets equity / max_positions dollars — or
+`position_size_pct` percent of equity when that param is set (what the live
+scheduler does) — capped at 95% of available cash, like the single-symbol
+engine. Round trips are real (P/L = (exit-entry) x qty) and reconcile.
+
+Same rules as the single-symbol engine (`services/backtester.py`): the opt-in
+exits `stop_loss_pct`, `take_profit_pct`, `trailing_stop_pct` and `max_hold_days`
+(per position, via the shared `ExitRules`), signals executed at the next open,
+slippage and commission on every fill, and indicator warm-up before `eval_start`.
+A one-symbol run through either engine gives the same result.
 """
 import math
 from decimal import Decimal
@@ -23,6 +31,7 @@ import pandas as pd
 
 from app.core.logging import get_logger
 from app.core.models import OrderSide
+from app.services.backtester import ExitRules, _utc_naive
 from app.services.costs import CostLedger, CostModel
 from app.strategies.base import Signal, SignalType
 from app.strategies.registry import get_strategy
@@ -40,8 +49,13 @@ class SignalPortfolioEngine:
                                commission_pct=commission_pct)
         self.slippage = self.costs.slippage
         self.required_bars = self.strategy.required_bars
+        self.exits = ExitRules(self.strategy.params)   # includes the strategy's default_params
 
-    def run(self, data: dict[str, pd.DataFrame]) -> dict[str, Any]:
+    def run(self, data: dict[str, pd.DataFrame], eval_start=None) -> dict[str, Any]:
+        """
+        data: {symbol: OHLCV DataFrame}, possibly with warm-up bars before `eval_start`
+        (signals use them; trading and metrics start at `eval_start`).
+        """
         symbols = list(data.keys())
         # Align all symbols to a common trading calendar (intersection of dates).
         per = {}
@@ -59,6 +73,8 @@ class SignalPortfolioEngine:
 
         closes = pd.DataFrame({s: per[s]["close"].reindex(common) for s in symbols})
         opens = pd.DataFrame({s: per[s]["open"].reindex(common) for s in symbols})
+        highs = pd.DataFrame({s: per[s]["high"].reindex(common) for s in symbols})
+        lows = pd.DataFrame({s: per[s]["low"].reindex(common) for s in symbols})
         # Full OHLCV windows per symbol (for indicator calc inside generate_signal).
         aligned = {s: per[s].reindex(common).reset_index() for s in symbols}
         for s in symbols:
@@ -69,12 +85,23 @@ class SignalPortfolioEngine:
         times = list(common)
         n = len(times)
         max_pos = max(1, int(self.params.get("max_positions", len(symbols))))
+        size_pct = float(self.params.get("position_size_pct") or 0)   # 0 -> equity / max_positions
+
+        first = self.required_bars
+        if eval_start is not None:
+            naive = common.tz_convert("UTC").tz_localize(None) if common.tz is not None else common
+            idx = int(np.searchsorted(naive.values, _utc_naive(eval_start).to_datetime64()))
+            # the signal on bar idx-1 executes at the open of bar idx (the first eval bar)
+            first = max(first, idx - 1)
+            if first >= n - 1:
+                raise ValueError("No bars inside the evaluation window")
 
         cash = self.initial_capital
         pos = {s: 0.0 for s in symbols}
         entry_px = {s: 0.0 for s in symbols}
         entry_t = {s: None for s in symbols}
         entry_fee = {s: 0.0 for s in symbols}
+        peak = {s: 0.0 for s in symbols}          # highest price since entry (trailing stop)
         ledger = CostLedger(self.costs)
         trades, equity_curve = [], []
 
@@ -93,9 +120,29 @@ class SignalPortfolioEngine:
                 "reason": reason,
             })
 
-        for i in range(self.required_bars, n - 1):
+        def sell(s, base_px, when, reason):
+            """Close the whole position in `s` at `base_px` less slippage, paying commission."""
+            nonlocal cash
+            sell_px = base_px * (1 - self.slippage)
+            ledger.note_slippage(pos[s], base_px)
+            fee = ledger.pay_fee(pos[s] * sell_px)
+            cash += pos[s] * sell_px - fee
+            close_trade(s, sell_px, when, reason, fee)
+            pos[s] = 0.0; entry_px[s] = 0.0; entry_t[s] = None; entry_fee[s] = 0.0; peak[s] = 0.0
+
+        for i in range(first, n - 1):
             nt = times[i + 1]
-            # 1) Process SELL/CLOSE signals first → frees cash for new buys.
+
+            # 1) Exits that trigger AT THE OPEN: a gap through the stop / target, or max-hold.
+            if self.exits.active:
+                for s in symbols:
+                    if pos[s] <= 0:
+                        continue
+                    hit = self.exits.gap_exit(float(opens[s].iloc[i + 1]), entry_px[s], peak[s], entry_t[s], nt)
+                    if hit:
+                        sell(s, hit[0], nt, hit[1])
+
+            # 2) SELL/CLOSE signals first -> frees cash for new buys.
             for s in symbols:
                 if pos[s] <= 0:
                     continue
@@ -106,13 +153,9 @@ class SignalPortfolioEngine:
                 if sig is not None and sig.signal in (SignalType.SELL, SignalType.CLOSE):
                     px = float(opens[s].iloc[i + 1])
                     if np.isfinite(px) and px > 0:
-                        sell_px = px * (1 - self.slippage)
-                        ledger.note_slippage(pos[s], px)
-                        fee = ledger.pay_fee(pos[s] * sell_px)
-                        cash += pos[s] * sell_px - fee
-                        close_trade(s, sell_px, nt, sig.reason, fee)
-                        pos[s] = 0.0; entry_px[s] = 0.0; entry_t[s] = None; entry_fee[s] = 0.0
-            # 2) Process BUY signals → draw from shared cash (no forced selling).
+                        sell(s, px, nt, sig.reason)
+
+            # 3) BUY signals -> draw from the shared cash pool (no forced selling).
             held = sum(1 for s in symbols if pos[s] > 0)
             for s in symbols:
                 if pos[s] > 0 or held >= max_pos or cash <= 1:
@@ -126,30 +169,38 @@ class SignalPortfolioEngine:
                     if not (np.isfinite(px) and px > 0):
                         continue
                     equity = cash + sum(pos[k] * float(closes[k].iloc[i]) for k in symbols)
-                    budget = min(equity / max_pos, cash * 0.99)
+                    target = equity * size_pct / 100.0 if size_pct else equity / max_pos
+                    budget = min(target, cash * 0.95)
                     fill = px * (1 + self.slippage)
                     qty = self.costs.max_qty(budget, fill)
                     if qty > 0:
                         ledger.note_slippage(qty, px)
                         entry_fee[s] = ledger.pay_fee(qty * fill)
                         cash -= qty * fill + entry_fee[s]
-                        pos[s] = qty; entry_px[s] = fill; entry_t[s] = nt
+                        pos[s] = qty; entry_px[s] = fill; entry_t[s] = nt; peak[s] = fill
                         held += 1
+
+            # 4) Intrabar stop / target on positions held during this bar (including ones just
+            #    opened). The stop wins if both could fire.
+            if self.exits.active:
+                for s in symbols:
+                    if pos[s] <= 0:
+                        continue
+                    hit = self.exits.intrabar_exit(float(lows[s].iloc[i + 1]), float(highs[s].iloc[i + 1]),
+                                                   entry_px[s], peak[s])
+                    if hit:
+                        sell(s, hit[0], nt, hit[1])
+                    else:
+                        peak[s] = max(peak[s], float(highs[s].iloc[i + 1]))
 
             eq = cash + sum(pos[s] * float(closes[s].iloc[i + 1]) for s in symbols)
             equity_curve.append({"t": nt.isoformat(), "equity": round(eq, 2)})
 
-        # Liquidate remaining at the final bar.
+        # Liquidate remaining at the final bar (pays slippage + commission).
         last_t = times[-1]
         for s in symbols:
             if pos[s] > 0:
-                ref = float(closes[s].iloc[-1])
-                px = ref * (1 - self.slippage)
-                ledger.note_slippage(pos[s], ref)
-                fee = ledger.pay_fee(pos[s] * px)
-                cash += pos[s] * px - fee
-                close_trade(s, px, last_t, "backtest_end_liquidation", fee)
-                pos[s] = 0.0
+                sell(s, float(closes[s].iloc[-1]), last_t, "backtest_end_liquidation")
 
         total_return_pct = (cash / self.initial_capital - 1.0) * 100
         sharpe = max_dd = 0.0
