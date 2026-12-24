@@ -1,7 +1,9 @@
 """Market data routes — OHLCV, news, screener, options, fundamentals, earnings."""
+import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
+import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +23,22 @@ router = APIRouter(prefix="/market", tags=["Market Data"])
 # Alpaca "1d" ↔ fetch "1Day" mapping for the on-demand backfill below.
 _FETCH_TF = {"1d": "1Day", "1h": "1Hour", "15m": "15Min", "5m": "5Min", "1m": "1Min"}
 
+# (symbol, timeframe, days) -> monotonic time of the last backfill attempt. A
+# symbol with no history that far back (recent IPO, bad ticker) would otherwise
+# trigger a broker fetch on every request.
+_BACKFILL_TRIED: dict[tuple[str, str, int], float] = {}
+_BACKFILL_RETRY_S = 6 * 60 * 60
+
+
+def _covers_start(df, start: datetime, days: int) -> bool:
+    """True when the cached bars reach back to (about) the requested start."""
+    if df.empty:
+        return False
+    first = pd.Timestamp(df["time"].min())
+    first = first.tz_localize("UTC") if first.tzinfo is None else first.tz_convert("UTC")
+    slack = timedelta(days=max(7, int(days * 0.04)))   # weekends/holidays/listing gaps
+    return first <= pd.Timestamp(start) + slack
+
 
 @router.get("/markets")
 async def get_markets() -> dict:
@@ -37,14 +55,22 @@ async def get_ohlcv(
 ) -> dict:
     start = datetime.now(timezone.utc) - timedelta(days=days)
     df = await get_bars_df(db, symbol=symbol, timeframe=timeframe, start=start)
-    # On a cold cache (common for Indian symbols on first view), backfill once
-    # from the symbol's data source, then re-read.
-    if df.empty:
-        await fetch_and_store_bars(
-            db, symbol=symbol, timeframe=_FETCH_TF.get(timeframe, "1Day"),
-            lookback_days=days,
-        )
-        df = await get_bars_df(db, symbol=symbol, timeframe=timeframe, start=start)
+    # Backfill from the symbol's data source when the cache is cold (common for
+    # Indian symbols on first view) OR only reaches part of the way back — a
+    # symbol first viewed on the 1M chart has ~20 bars cached, so asking for 5Y
+    # used to return just those. Re-read afterwards. Throttled per
+    # (symbol, timeframe, range) so a symbol with genuinely short history isn't
+    # re-fetched on every request.
+    if not _covers_start(df, start, days):
+        key = (symbol.upper(), timeframe, days)
+        now = time.monotonic()
+        if now - _BACKFILL_TRIED.get(key, -_BACKFILL_RETRY_S) >= _BACKFILL_RETRY_S:
+            _BACKFILL_TRIED[key] = now
+            await fetch_and_store_bars(
+                db, symbol=symbol, timeframe=_FETCH_TF.get(timeframe, "1Day"),
+                lookback_days=days,
+            )
+            df = await get_bars_df(db, symbol=symbol, timeframe=timeframe, start=start)
     return {
         "symbol": symbol.upper(),
         "timeframe": timeframe,
