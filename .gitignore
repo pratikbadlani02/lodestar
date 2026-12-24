@@ -36,3 +36,6 @@ backups/
 .idea/
 *.swp
 .DS_Store
+
+# research datasets (regenerate with research/fetch_bars.py)
+research/data/

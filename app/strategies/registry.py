@@ -1,35 +1,22 @@
 """Strategy registry — maps strategy_type string to class."""
-from app.strategies.atr_breakout import ATRBreakoutStrategy
 from app.strategies.base import BaseStrategy
-from app.strategies.bollinger_squeeze import BollingerSqueezeStrategy
+from app.strategies.dip_buy import DipBuyStrategy
 from app.strategies.donchian_breakout import DonchianBreakoutStrategy
 from app.strategies.keltner_breakout import KeltnerBreakoutStrategy
-from app.strategies.low_volatility import LowVolatilityStrategy
 from app.strategies.macd_crossover import MACDStrategy
-from app.strategies.momentum import MomentumStrategy
-from app.strategies.multi_factor import MultiFactorStrategy
-from app.strategies.pairs_trade import PairsTradeStrategy
 from app.strategies.rsi_mean_reversion import RSIMeanReversionStrategy
-from app.strategies.sector_rotation import SectorRotationStrategy
 from app.strategies.sma_crossover import SMACrossoverStrategy
 from app.strategies.supertrend import SupertrendStrategy
 
 STRATEGY_REGISTRY: dict[str, type[BaseStrategy]] = {
     SMACrossoverStrategy.name:       SMACrossoverStrategy,
     RSIMeanReversionStrategy.name:   RSIMeanReversionStrategy,
-    ATRBreakoutStrategy.name:        ATRBreakoutStrategy,
     MACDStrategy.name:               MACDStrategy,
-    BollingerSqueezeStrategy.name:   BollingerSqueezeStrategy,
-    SectorRotationStrategy.name:     SectorRotationStrategy,
-    PairsTradeStrategy.name:         PairsTradeStrategy,
-    # ── Bot-grade additions ──────────────────────────────────────
+    # ── Validated additions ──────────────────────────────────────
+    DipBuyStrategy.name:             DipBuyStrategy,
     SupertrendStrategy.name:         SupertrendStrategy,
     DonchianBreakoutStrategy.name:   DonchianBreakoutStrategy,
-    MomentumStrategy.name:           MomentumStrategy,
     KeltnerBreakoutStrategy.name:    KeltnerBreakoutStrategy,
-    # ── Institutional / factor additions ─────────────────────────
-    LowVolatilityStrategy.name:      LowVolatilityStrategy,
-    MultiFactorStrategy.name:        MultiFactorStrategy,
 }
 
 

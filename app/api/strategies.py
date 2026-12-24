@@ -11,24 +11,23 @@ from app.core.schemas import StrategyCreate, StrategyRead, StrategyUpdate
 from app.core.security import get_current_user, require_admin
 from app.services.audit import audit
 from app.services.event_backtester import EVENT_REGISTRY, list_event_strategies
-from app.services.mm_backtester import MM_REGISTRY, list_mm_strategies
 from app.services.options_backtester import OPTIONS_REGISTRY, list_options_strategies
 from app.strategies.cross_sectional import CROSS_SECTIONAL_REGISTRY, list_xs_strategies
-from app.strategies.registry import STRATEGY_REGISTRY, list_strategies
+from app.strategies.registry import STRATEGY_REGISTRY, get_strategy, list_strategies
 
 router = APIRouter(prefix="/strategies", tags=["Strategies"])
 
 
 def _known_type(stype: str) -> bool:
     return (stype in STRATEGY_REGISTRY or stype in CROSS_SECTIONAL_REGISTRY
-            or stype in OPTIONS_REGISTRY or stype in EVENT_REGISTRY or stype in MM_REGISTRY)
+            or stype in OPTIONS_REGISTRY or stype in EVENT_REGISTRY)
 
 
 @router.get("/available")
 async def available() -> list[dict]:
-    """All strategy types: per-symbol, portfolio, options, event-driven, market-making."""
+    """All strategy types: per-symbol, portfolio, options, event-driven."""
     return (list_strategies() + list_xs_strategies() + list_options_strategies()
-            + list_event_strategies() + list_mm_strategies())
+            + list_event_strategies())
 
 
 @router.get("", response_model=list[StrategyRead])
@@ -49,6 +48,18 @@ async def create(
     if not _known_type(payload.strategy_type):
         raise HTTPException(status_code=400, detail="Unknown strategy_type.")
 
+    if (await db.execute(select(Strategy.id).where(Strategy.name == payload.name))).first():
+        raise HTTPException(status_code=409, detail="A strategy with this name already exists.")
+
+    # Exit rules: explicit request values win, then the strategy's own defaults
+    # (they are also what its backtests simulate), so backtest == live.
+    exit_keys = ("stop_loss_pct", "take_profit_pct", "trailing_stop_pct", "max_hold_days")
+    exits: dict = {}
+    if payload.strategy_type in STRATEGY_REGISTRY:
+        merged = get_strategy(payload.strategy_type, payload.params).params
+        exits = {k: merged[k] for k in exit_keys if merged.get(k)}
+    exits.update({k: getattr(payload, k) for k in exit_keys if getattr(payload, k) is not None})
+
     strategy = Strategy(
         name=payload.name,
         strategy_type=payload.strategy_type,
@@ -57,6 +68,7 @@ async def create(
         position_size_pct=payload.position_size_pct,
         schedule_cron=payload.schedule_cron,
         status=StrategyStatus.PAUSED,  # Always start paused
+        **exits,
     )
     db.add(strategy)
     await db.flush()
@@ -94,6 +106,17 @@ async def update(
         raise HTTPException(status_code=404, detail="Strategy not found")
 
     data = payload.model_dump(exclude_unset=True)
+    if data.get("status") == StrategyStatus.ACTIVE and not _known_type(s.strategy_type):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Strategy type '{s.strategy_type}' is no longer supported and cannot be activated.",
+        )
+    if data.get("name") and data["name"] != s.name:
+        clash = (await db.execute(
+            select(Strategy.id).where(Strategy.name == data["name"], Strategy.id != s.id)
+        )).first()
+        if clash:
+            raise HTTPException(status_code=409, detail="A strategy with this name already exists.")
     if "symbols" in data:
         data["symbols"] = [sym.upper() for sym in data["symbols"]]
 

@@ -9,7 +9,6 @@ simulates systematic monthly option overlays and marks them to model daily.
 Strategies (single underlying = symbols[0]):
   • covered_call      — long 100 sh + short OTM call (income / capped upside)
   • cash_secured_put  — short OTM put, cash-collateralized (premium harvest)
-  • short_straddle    — short ATM call + put (pure short-vol)
 
 NOTE: prices are *modeled* (Black–Scholes), not historical market quotes, so
 results approximate the vol-risk-premium, not exact fills.
@@ -26,12 +25,10 @@ from app.core.models import OrderSide
 OPTIONS_REGISTRY: dict[str, dict[str, Any]] = {
     "covered_call":     {"dte": 30, "otm_pct": 0.05, "iv": 0.0, "risk_free": 0.04, "cycle_days": 21},
     "cash_secured_put": {"dte": 30, "otm_pct": 0.05, "iv": 0.0, "risk_free": 0.04, "cycle_days": 21},
-    "short_straddle":   {"dte": 30, "otm_pct": 0.0,  "iv": 0.0, "risk_free": 0.04, "cycle_days": 21},
 }
 _DESC = {
     "covered_call": "Covered call — long stock + short OTM call (BS-priced)",
     "cash_secured_put": "Cash-secured put — short OTM put, BS-priced premium harvest",
-    "short_straddle": "Short straddle — short ATM call+put (short volatility)",
 }
 
 
@@ -147,17 +144,6 @@ class OptionsBacktestEngine:
                            "shares": sh, "S0": S, "t0": times.iloc[i], "expiry_i": expiry_i,
                            "equity_open": cash - bs_price(S, K, T, r, sigma, False) * sh,
                            "label": f"cash-secured put K={K} dte={self.params['dte']}"}
-                else:  # short_straddle
-                    K = round(S, 2)
-                    contracts = max(1, int(self.initial_capital // (S * 100 * 2)))
-                    sh = contracts * 100
-                    c_prem = bs_price(S, K, T, r, sigma, True)
-                    p_prem = bs_price(S, K, T, r, sigma, False)
-                    cash += (c_prem + p_prem) * sh
-                    pos = {"short": [{"K": K, "call": True, "sigma": sigma}, {"K": K, "call": False, "sigma": sigma}],
-                           "stock": 0, "shares": sh, "S0": S, "t0": times.iloc[i], "expiry_i": expiry_i,
-                           "equity_open": cash - (c_prem + p_prem) * sh,
-                           "label": f"short straddle K={K} dte={self.params['dte']}"}
 
             # Daily mark-to-model equity.
             eq = cash

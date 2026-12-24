@@ -30,11 +30,15 @@ DEFAULTS = [
         "position_size_pct": Decimal("3.00"),
     },
     {
-        "name": "ATR Breakout — Momentum",
-        "strategy_type": "atr_breakout",
-        "symbols": ["TSLA", "AMD", "META"],
-        "params": {"atr_period": 14, "lookback": 20, "atr_multiplier": 1.5, "min_volume": 500000},
-        "position_size_pct": Decimal("4.00"),
+        # Validated on stocks it was never fitted to — see research/README.md.
+        "name": "Dip Buy — Volatile Stocks",
+        "strategy_type": "dip_buy",
+        "symbols": ["AMD", "TSLA", "PLTR", "SHOP", "COIN"],
+        "params": {},   # defaults: 7-day window, buy < -1.2σ, sell on recovery
+        "position_size_pct": Decimal("3.00"),
+        # Exit rules the live position monitor enforces (same as the backtest).
+        "max_hold_days": 7,
+        "stop_loss_pct": Decimal("25"),
     },
 ]
 

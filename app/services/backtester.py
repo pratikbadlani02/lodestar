@@ -30,7 +30,42 @@ from app.strategies.registry import get_strategy
 logger = get_logger(__name__)
 
 
+def _utc_naive(x) -> pd.Timestamp:
+    """Normalise a datetime/date/Timestamp to a tz-naive UTC Timestamp for comparisons."""
+    ts = pd.Timestamp(x)
+    return ts.tz_convert("UTC").tz_localize(None) if ts.tzinfo is not None else ts
+
+
+def _frac(v) -> float:
+    """Percent setting (e.g. 25) -> fraction (0.25); falsy -> 0 (rule off)."""
+    try:
+        return float(v) / 100.0 if v else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class BacktestEngine:
+    """
+    Single-symbol, long-only engine.
+
+    Optional exit rules are read from the strategy's params, using the same
+    names as the Strategy columns the live position monitor enforces, so a
+    backtest and a live run behave alike:
+
+        stop_loss_pct      exit if price falls this % below entry
+        take_profit_pct    exit if price rises this % above entry
+        trailing_stop_pct  exit if price falls this % below its highest price since entry
+        max_hold_days      exit after this many CALENDAR days in the trade
+
+    Stops fill intrabar at the stop level (at the open when the bar gaps through
+    it); a max-hold exit fills at the open. All rules are off unless set, so
+    strategies that don't use them behave exactly as before.
+
+    `run(..., eval_start=...)` lets the caller pass warm-up bars before the
+    evaluation window: signals use them, but trading and metrics start at
+    `eval_start` (without it, a 50-bar indicator wastes the first 50 bars).
+    """
+
     def __init__(
         self,
         strategy_type: str,
@@ -48,28 +83,72 @@ class BacktestEngine:
         # — a risk-parity-style allocation. Absent → original all-in behavior.
         vt = (params or {}).get("vol_target")
         self.vol_target = float(vt) / 100.0 if vt else None
+        sp = self.strategy.params          # includes the strategy's default_params
+        self.stop_loss = _frac(sp.get("stop_loss_pct"))
+        self.take_profit = _frac(sp.get("take_profit_pct"))
+        self.trailing = _frac(sp.get("trailing_stop_pct"))
+        self.max_hold_days = int(sp.get("max_hold_days") or 0)
+        self._exits_on = bool(self.stop_loss or self.take_profit or self.trailing or self.max_hold_days)
 
-    def run(self, symbol: str, df: pd.DataFrame) -> dict[str, Any]:
+    def run(self, symbol: str, df: pd.DataFrame, eval_start=None) -> dict[str, Any]:
         """
         Run backtest on a single symbol.
-        df: OHLCV dataframe sorted ascending by time.
+        df: OHLCV dataframe sorted ascending by time (may include warm-up bars
+        before `eval_start`).
         """
         if len(df) < self.strategy.required_bars + 1:
             raise ValueError(
                 f"Not enough data: need {self.strategy.required_bars + 1} bars, got {len(df)}"
             )
 
+        first = self.strategy.required_bars
+        if eval_start is not None:
+            times = pd.to_datetime(df["time"], utc=True).dt.tz_localize(None)
+            idx = int(np.searchsorted(times.values, _utc_naive(eval_start).to_datetime64()))
+            # the signal on bar idx-1 executes at the open of bar idx (the first eval bar)
+            first = max(first, idx - 1)
+            if first >= len(df) - 1:
+                raise ValueError("No bars inside the evaluation window")
+
         cash = self.initial_capital
         position_qty = 0.0
         position_entry_price = 0.0
         position_entry_time: datetime | None = None
+        peak = 0.0                      # highest price since entry (trailing stop)
 
         equity_curve: list[dict[str, Any]] = []
         trades: list[dict[str, Any]] = []
 
+        def _close(fill_base: float, exit_time, reason: str) -> None:
+            nonlocal cash, position_qty, position_entry_price, position_entry_time
+            fill_price = fill_base * (1 - self.slippage)
+            cash += position_qty * fill_price - self.commission
+            pnl = (fill_price - position_entry_price) * position_qty - 2 * self.commission
+            trades.append({
+                "symbol": symbol,
+                "side": OrderSide.BUY.value,
+                "entry_time": position_entry_time,
+                "exit_time": exit_time,
+                "entry_price": Decimal(str(round(position_entry_price, 4))),
+                "exit_price": Decimal(str(round(fill_price, 4))),
+                "qty": Decimal(str(position_qty)),
+                "pnl": Decimal(str(round(pnl, 2))),
+                "pnl_pct": Decimal(str(round((fill_price / position_entry_price - 1.0) * 100, 4))),
+                "reason": reason,
+            })
+            position_qty = 0.0
+            position_entry_price = 0.0
+            position_entry_time = None
+
+        def _stop_level() -> tuple[float, str]:
+            """Highest active stop (initial or trailing) and which one it is."""
+            init = position_entry_price * (1 - self.stop_loss) if self.stop_loss else 0.0
+            trail = peak * (1 - self.trailing) if self.trailing else 0.0
+            return (trail, "trailing_stop") if trail > init else (init, "stop_loss")
+
         # Walk forward bar-by-bar. At each bar, feed strategy data up to
         # the current bar, generate signal, execute at next bar's open.
-        for i in range(self.strategy.required_bars, len(df) - 1):
+        for i in range(first, len(df) - 1):
             window = df.iloc[: i + 1].reset_index(drop=True)
             signal: Signal | None = None
             try:
@@ -79,8 +158,22 @@ class BacktestEngine:
 
             next_bar = df.iloc[i + 1]
             fill_price_base = float(next_bar["open"])
+            nb_high, nb_low = float(next_bar["high"]), float(next_bar["low"])
 
-            # Execute signal (if any) at next bar's open with slippage
+            # 1) Exits that trigger AT THE OPEN: a gap through the stop / target,
+            #    or the max-hold deadline.
+            if self._exits_on and position_qty > 0:
+                stop, stop_name = _stop_level()
+                tp_level = position_entry_price * (1 + self.take_profit) if self.take_profit else 0.0
+                held_days = (_utc_naive(next_bar["time"]) - _utc_naive(position_entry_time)).days
+                if stop and fill_price_base <= stop:
+                    _close(fill_price_base, next_bar["time"], f"{stop_name} (gap)")
+                elif tp_level and fill_price_base >= tp_level:
+                    _close(fill_price_base, next_bar["time"], "take_profit (gap)")
+                elif self.max_hold_days and held_days >= self.max_hold_days:
+                    _close(fill_price_base, next_bar["time"], f"max_hold_days ({held_days}d)")
+
+            # 2) Execute the strategy's signal at the open (with slippage)
             if signal is not None:
                 if signal.signal == SignalType.BUY and position_qty == 0:
                     fill_price = fill_price_base * (1 + self.slippage)
@@ -98,28 +191,22 @@ class BacktestEngine:
                         position_qty = qty
                         position_entry_price = fill_price
                         position_entry_time = next_bar["time"]
+                        peak = fill_price
 
                 elif signal.signal in (SignalType.SELL, SignalType.CLOSE) and position_qty > 0:
-                    fill_price = fill_price_base * (1 - self.slippage)
-                    proceeds = position_qty * fill_price - self.commission
-                    cash += proceeds
-                    pnl = (fill_price - position_entry_price) * position_qty - 2 * self.commission
-                    pnl_pct = (fill_price / position_entry_price - 1.0) * 100
-                    trades.append({
-                        "symbol": symbol,
-                        "side": OrderSide.BUY.value,
-                        "entry_time": position_entry_time,
-                        "exit_time": next_bar["time"],
-                        "entry_price": Decimal(str(round(position_entry_price, 4))),
-                        "exit_price": Decimal(str(round(fill_price, 4))),
-                        "qty": Decimal(str(position_qty)),
-                        "pnl": Decimal(str(round(pnl, 2))),
-                        "pnl_pct": Decimal(str(round(pnl_pct, 4))),
-                        "reason": signal.reason,
-                    })
-                    position_qty = 0.0
-                    position_entry_price = 0.0
-                    position_entry_time = None
+                    _close(fill_price_base, next_bar["time"], signal.reason)
+
+            # 3) Intrabar stop / target on the position held during this bar
+            #    (including one just opened). Stop wins if both could fire.
+            if self._exits_on and position_qty > 0:
+                stop, stop_name = _stop_level()
+                tp_level = position_entry_price * (1 + self.take_profit) if self.take_profit else 0.0
+                if stop and nb_low <= stop:
+                    _close(stop, next_bar["time"], stop_name)
+                elif tp_level and nb_high >= tp_level:
+                    _close(tp_level, next_bar["time"], "take_profit")
+                else:
+                    peak = max(peak, nb_high)
 
             # Mark-to-market equity at this bar's close
             equity = cash + position_qty * float(df.iloc[i + 1]["close"])

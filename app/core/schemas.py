@@ -31,11 +31,17 @@ class TokenResponse(BaseModel):
 # ── Strategy ────────────────────────────────────────────────────────────────
 class StrategyCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    strategy_type: str  # sma_crossover | rsi_mean_reversion | atr_breakout
+    strategy_type: str  # see GET /api/strategies/available
     symbols: list[str] = Field(..., min_length=1)
     params: dict[str, Any] = Field(default_factory=dict)
     position_size_pct: Decimal = Field(default=Decimal("5.00"), gt=0, le=100)
     schedule_cron: str = "*/5 9-16 * * 1-5"
+    # Exit rules enforced by the live position monitor. Optional: when omitted,
+    # the strategy's own defaults apply (e.g. dip_buy: 7-day max hold, 25% stop).
+    stop_loss_pct: Optional[Decimal] = Field(default=None, gt=0, le=100)
+    take_profit_pct: Optional[Decimal] = Field(default=None, gt=0)
+    trailing_stop_pct: Optional[Decimal] = Field(default=None, gt=0, le=100)
+    max_hold_days: Optional[int] = Field(default=None, gt=0)
 
 
 class StrategyUpdate(BaseModel):

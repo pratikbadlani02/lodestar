@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
+import pandas as pd
 from sqlalchemy import select
 
 from app.core.config import settings
@@ -114,10 +115,26 @@ async def run_active_strategies() -> dict:
                     signal = strategy.generate_signal(symbol, df)
                     if signal is None or signal.signal == SignalType.HOLD:
                         continue
+
+                    # Strategies are long-only with one position per symbol (the
+                    # same assumption the backtest engine makes): never stack a
+                    # BUY onto an open position, and never turn a SELL/CLOSE into
+                    # a short when there is nothing to close. Strategies such as
+                    # dip_buy emit CLOSE on most days, so this matters.
+                    held_row = (await db.execute(
+                        select(Position).where(Position.symbol == symbol.upper())
+                    )).scalar_one_or_none()
+                    held_qty = int(held_row.qty) if held_row is not None and held_row.qty and held_row.qty > 0 else 0
+                    is_exit = signal.signal in (SignalType.SELL, SignalType.CLOSE)
+                    if (signal.signal == SignalType.BUY and held_qty > 0) or (is_exit and held_qty <= 0):
+                        continue
                     signals_count += 1
 
-                    pos_value = equity * (strat.position_size_pct / Decimal("100"))
-                    qty = int(pos_value / signal.price)
+                    if is_exit:
+                        qty = held_qty                      # close the whole position
+                    else:
+                        pos_value = equity * (strat.position_size_pct / Decimal("100"))
+                        qty = int(pos_value / signal.price)
                     if qty <= 0:
                         continue
 
@@ -468,20 +485,6 @@ async def run_backtest(backtest_id: UUID) -> dict:
                 await _persist(res)
                 return {"status": "completed", "return_pct": float(bt.total_return_pct)}
 
-            # ── Market-making simulation (HFT research; single underlying) ──
-            from app.services.mm_backtester import MM_REGISTRY
-            if bt.strategy_type in MM_REGISTRY:
-                from app.services.mm_backtester import MarketMakingEngine
-                sym = bt.symbols[0]
-                await fetch_and_store_bars(db, symbol=sym, timeframe="1Day", start=bt.start_date - timedelta(days=60))
-                df = await get_bars_df(db, symbol=sym, timeframe="1d", start=bt.start_date, end=bt.end_date)
-                if len(df) < 30:
-                    bt.status = BacktestStatus.FAILED; bt.error = "Not enough data"; await db.commit(); return {"status": "failed"}
-                engine = MarketMakingEngine(bt.strategy_type, bt.params, bt.initial_capital)
-                res = await asyncio.to_thread(lambda: engine.run(sym, df))
-                await _persist(res)
-                return {"status": "completed", "return_pct": float(bt.total_return_pct)}
-
             # ── Multi-symbol regular strategies: shared-capital portfolio ──
             # One cash pool across tickers (buying one doesn't require selling
             # another; freed cash is redeployed). Single-symbol keeps the
@@ -506,18 +509,24 @@ async def run_backtest(backtest_id: UUID) -> dict:
             combined_curve: list[dict] = []
             final_equities: list[float] = []
 
+            # Indicators need history before the first trading day: load enough
+            # warm-up bars (calendar days ≈ 1.6 × bars) and let the engine trade
+            # only from start_date. Without it the first N bars were thrown away.
+            warmup_days = int(get_strategy(bt.strategy_type, bt.params).required_bars * 1.6) + 10
             for symbol in bt.symbols:
-                fetch_start = bt.start_date - timedelta(days=60)
+                fetch_start = bt.start_date - timedelta(days=max(60, warmup_days))
                 await fetch_and_store_bars(
                     db, symbol=symbol, timeframe="1Day", start=fetch_start,
                 )
 
                 df = await get_bars_df(
                     db, symbol=symbol, timeframe="1d",
-                    start=bt.start_date, end=bt.end_date,
+                    start=fetch_start, end=bt.end_date,
                 )
 
-                if len(df) < 50:
+                eval_from = pd.Timestamp(bt.start_date)
+                eval_from = eval_from.tz_localize("UTC") if eval_from.tzinfo is None else eval_from.tz_convert("UTC")
+                if int((pd.to_datetime(df["time"], utc=True) >= eval_from).sum()) < 50:
                     logger.warning("backtest_insufficient_data",
                                    symbol=symbol, bars=len(df))
                     continue
@@ -528,7 +537,7 @@ async def run_backtest(backtest_id: UUID) -> dict:
                         strategy_type=bt.strategy_type, params=bt.params,
                         initial_capital=bt.initial_capital / Decimal(len(bt.symbols)),
                     )
-                    return engine.run(symbol=symbol, df=df)
+                    return engine.run(symbol=symbol, df=df, eval_start=bt.start_date)
 
                 res = await asyncio.to_thread(_simulate)
                 all_trades.extend(res["trades"])

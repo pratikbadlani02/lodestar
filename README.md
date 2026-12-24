@@ -9,7 +9,7 @@ requires explicit, deliberate confirmation.
 **Read this before doing anything.**
 
 - This platform trades **real money** if you enable live mode. You can lose all of it.
-- The bundled strategies (SMA crossover, RSI mean reversion, ATR breakout, and others)
+- The bundled strategies (SMA crossover, RSI mean reversion, dip buy, and others)
   are **classical, documented strategies**. They are NOT guaranteed to make money. Most
   systematic strategies underperform buy-and-hold over long periods.
 - **Always backtest before enabling any strategy for live trading.**

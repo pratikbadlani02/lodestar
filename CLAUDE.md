@@ -88,19 +88,32 @@ it (see `DEPLOY.md` for the keep-alive pinger).
 `run_backtest` is a dispatcher that routes a backtest to one of several engines based on
 `strategy_type`, checked in this order:
 1. **Cross-sectional / portfolio** (`strategies/cross_sectional.py`,
-   `CROSS_SECTIONAL_REGISTRY` — `xs_momentum`, `xs_multifactor`, `xs_long_short`,
-   `risk_parity`, …) → `PortfolioBacktestEngine`, ranks a basket and rotates capital.
+   `CROSS_SECTIONAL_REGISTRY` — `xs_momentum`, `xs_multifactor`, `risk_parity`, …) → `PortfolioBacktestEngine`, ranks a basket and rotates capital.
 2. **Options / volatility** (`services/options_backtester.py`, `OPTIONS_REGISTRY`) →
    `OptionsBacktestEngine` (Black-Scholes priced).
 3. **Event-driven / PEAD** (`services/event_backtester.py`, `EVENT_REGISTRY`) →
    `EventBacktestEngine` (uses earnings surprises from `services/fundamentals.py`).
-4. **Market-making** (`services/mm_backtester.py`, `MM_REGISTRY`) → `MarketMakingEngine`
-   (HFT research sim).
-5. **Multi-symbol regular strategies** → `SignalPortfolioEngine` (one shared cash pool).
-6. **Single-symbol regular strategies** → per-symbol `create_engine`
+4. **Multi-symbol regular strategies** → `SignalPortfolioEngine` (one shared cash pool).
+5. **Single-symbol regular strategies** → per-symbol `create_engine`
    (`services/backtester.py`).
 
 When adding a new strategy family, add its registry membership and the matching branch here.
+
+**Exit rules & warm-up (single-symbol engine).** A strategy's params may carry
+`stop_loss_pct`, `take_profit_pct`, `trailing_stop_pct` and `max_hold_days` (calendar days) —
+the same names as the `Strategy` columns that `services/position_monitor.py` enforces live,
+so backtest and live behave alike. `POST /api/strategies` copies a strategy's own defaults
+into those columns. Rules are off unless set. `run_backtest` also loads indicator warm-up
+bars before `start_date` and passes `eval_start`, so trading (and metrics) start on
+`start_date`.
+
+**Live execution is long-only, one position per symbol**: `run_active_strategies` skips a BUY
+when the symbol is already held and a SELL/CLOSE when it is not (never opens a short).
+
+**Strategy evidence.** `research/README.md` documents how `dip_buy` was found and
+validated, the honest size of its edge, and why a dozen older strategies were retired.
+Review any new strategy the same way (many windows/stocks, a final exam on untouched
+data) before trusting a backtest — in-sample optimisation on one stock is mostly noise.
 
 ## Data & persistence
 
