@@ -148,9 +148,13 @@ async def get_bars_df(
         q = q.where(OHLCV.time >= start)
     if end:
         q = q.where(OHLCV.time <= end)
-    q = q.order_by(OHLCV.time.asc())
     if limit:
+        # Newest N bars. (A previous `ORDER BY time ASC, time DESC` made the ASC
+        # key win, so this returned the OLDEST N bars — live strategies were
+        # computing signals from stale, reversed data.) Re-reversed below.
         q = q.order_by(OHLCV.time.desc()).limit(limit)
+    else:
+        q = q.order_by(OHLCV.time.asc())
 
     result = await db.execute(q)
     rows = result.scalars().all()
