@@ -114,6 +114,7 @@ class MarketMakingEngine:
         equity_curve = []
         day_pnls = []
         total_fills = 0
+        ruined = False
         # Market making has no directional entry/exit round trips — it's a stream
         # of interleaved fills whose P&L is spread capture. Forcing it into the
         # (entry, exit, qty) trade schema is always misleading, so we don't emit
@@ -125,7 +126,15 @@ class MarketMakingEngine:
             total_fills += fills
             equity += pnl
             day_pnls.append(pnl)
+            if equity <= 0:
+                # Ruin: an account can't lose more than it has. Floor equity at 0
+                # and stop trading instead of letting it go negative (which
+                # produced returns/drawdowns beyond -100% on volatile names).
+                equity = 0.0
+                ruined = True
             equity_curve.append({"t": times.iloc[i].isoformat(), "equity": round(equity, 2)})
+            if ruined:
+                break
         trades = []
 
         total_return_pct = (equity / self.initial_capital - 1.0) * 100
@@ -147,4 +156,5 @@ class MarketMakingEngine:
             "total_trades": total_fills,   # executions (fills), not round trips
             "trades": trades,              # intentionally empty for MM
             "equity_curve": equity_curve,
+            "ruined": ruined,              # True when equity hit zero and the sim stopped
         }
