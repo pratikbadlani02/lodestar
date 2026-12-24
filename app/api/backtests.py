@@ -10,6 +10,7 @@ from app.core.models import Backtest, BacktestStatus, BacktestTrade
 from app.core.schemas import BacktestCreate, BacktestRead, BacktestTradeRead
 from app.core.security import get_current_user, require_admin
 from app.services.audit import audit
+from app.services.costs import COST_PARAM_KEYS, CostModel
 from app.services.event_backtester import EVENT_REGISTRY
 from app.services.options_backtester import OPTIONS_REGISTRY
 from app.strategies.cross_sectional import CROSS_SECTIONAL_REGISTRY
@@ -31,6 +32,13 @@ async def create_backtest(
         raise HTTPException(status_code=400, detail="Unknown strategy_type.")
     if payload.end_date <= payload.start_date:
         raise HTTPException(status_code=400, detail="end_date must be after start_date")
+    # Reject bad cost settings now (400) instead of failing later in the background task.
+    try:
+        CostModel.from_params(payload.params)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if payload.strategy_type in OPTIONS_REGISTRY and any(payload.params.get(k) not in (None, "") for k in COST_PARAM_KEYS):
+        raise HTTPException(status_code=400, detail="Options backtests don't model slippage or commission yet; remove those settings.")
 
     bt = Backtest(
         name=payload.name,

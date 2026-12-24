@@ -8,7 +8,8 @@ Runs a strategy against historical OHLCV data and computes metrics:
 
 Assumes:
   - Daily bars (or whatever timeframe stored)
-  - No slippage/commission by default (configurable)
+  - Slippage and commission per `services/costs.py` (2 bps slippage, no commission
+    by default; set per backtest via params or globally via settings)
   - Single position per symbol, no leverage
   - Buy signal → long, Sell signal → close long
   - Orders filled at next bar's open
@@ -21,9 +22,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.models import OrderSide
+from app.services.costs import CostLedger, CostModel
 from app.strategies.base import Signal, SignalType
 from app.strategies.registry import get_strategy
 
@@ -73,11 +74,13 @@ class BacktestEngine:
         initial_capital: Decimal,
         commission_per_trade: float = 0.0,
         slippage_bps: float = 2.0,
+        commission_pct: float = 0.0,
     ):
         self.strategy = get_strategy(strategy_type, params)
         self.initial_capital = float(initial_capital)
-        self.commission = commission_per_trade
-        self.slippage = slippage_bps / 10_000.0
+        self.costs = CostModel(slippage_bps=slippage_bps, commission_per_trade=commission_per_trade,
+                               commission_pct=commission_pct)
+        self.slippage = self.costs.slippage
         # Opt-in volatility targeting: if params carry `vol_target` (annualized
         # %, e.g. 15), each long is sized so its trailing realized vol ≈ target
         # — a risk-parity-style allocation. Absent → original all-in behavior.
@@ -116,14 +119,19 @@ class BacktestEngine:
         position_entry_time: datetime | None = None
         peak = 0.0                      # highest price since entry (trailing stop)
 
+        entry_fee = 0.0                 # commission paid opening the current position
+        ledger = CostLedger(self.costs)
+
         equity_curve: list[dict[str, Any]] = []
         trades: list[dict[str, Any]] = []
 
         def _close(fill_base: float, exit_time, reason: str) -> None:
-            nonlocal cash, position_qty, position_entry_price, position_entry_time
+            nonlocal cash, position_qty, position_entry_price, position_entry_time, entry_fee
             fill_price = fill_base * (1 - self.slippage)
-            cash += position_qty * fill_price - self.commission
-            pnl = (fill_price - position_entry_price) * position_qty - 2 * self.commission
+            ledger.note_slippage(position_qty, fill_base)
+            exit_fee = ledger.pay_fee(position_qty * fill_price)
+            cash += position_qty * fill_price - exit_fee
+            pnl = (fill_price - position_entry_price) * position_qty - entry_fee - exit_fee
             trades.append({
                 "symbol": symbol,
                 "side": OrderSide.BUY.value,
@@ -139,6 +147,7 @@ class BacktestEngine:
             position_qty = 0.0
             position_entry_price = 0.0
             position_entry_time = None
+            entry_fee = 0.0
 
         def _stop_level() -> tuple[float, str]:
             """Highest active stop (initial or trailing) and which one it is."""
@@ -184,10 +193,11 @@ class BacktestEngine:
                             rv = float(rets.iloc[-20:].std()) * math.sqrt(252)
                             if rv > 0:
                                 frac = min(0.95, max(0.05, self.vol_target / rv))
-                    qty = math.floor((cash * frac) / fill_price)
+                    qty = self.costs.max_qty(cash * frac, fill_price)
                     if qty > 0:
-                        cost = qty * fill_price + self.commission
-                        cash -= cost
+                        ledger.note_slippage(qty, fill_price_base)
+                        entry_fee = ledger.pay_fee(qty * fill_price)
+                        cash -= qty * fill_price + entry_fee
                         position_qty = qty
                         position_entry_price = fill_price
                         position_entry_time = next_bar["time"]
@@ -215,27 +225,13 @@ class BacktestEngine:
                 "equity": round(equity, 2),
             })
 
-        # Force-close any open position at final bar
+        # Force-close any open position at the final bar's close (pays slippage + commission)
         if position_qty > 0:
-            final_price = float(df.iloc[-1]["close"])
-            proceeds = position_qty * final_price - self.commission
-            cash += proceeds
-            pnl = (final_price - position_entry_price) * position_qty - 2 * self.commission
-            pnl_pct = (final_price / position_entry_price - 1.0) * 100
-            trades.append({
-                "symbol": symbol,
-                "side": OrderSide.BUY.value,
-                "entry_time": position_entry_time,
-                "exit_time": df.iloc[-1]["time"],
-                "entry_price": Decimal(str(round(position_entry_price, 4))),
-                "exit_price": Decimal(str(round(final_price, 4))),
-                "qty": Decimal(str(position_qty)),
-                "pnl": Decimal(str(round(pnl, 2))),
-                "pnl_pct": Decimal(str(round(pnl_pct, 4))),
-                "reason": "backtest_end_liquidation",
-            })
+            _close(float(df.iloc[-1]["close"]), df.iloc[-1]["time"], "backtest_end_liquidation")
 
-        return self._compute_metrics(cash, equity_curve, trades)
+        result = self._compute_metrics(cash, equity_curve, trades)
+        result["total_costs"] = Decimal(str(round(ledger.total, 2)))
+        return result
 
     def _compute_metrics(
         self,
@@ -284,10 +280,10 @@ def create_engine(
     params: dict[str, Any],
     initial_capital: Decimal,
 ) -> BacktestEngine:
+    """Build an engine whose costs come from `params` (falling back to settings)."""
     return BacktestEngine(
         strategy_type=strategy_type,
         params=params,
         initial_capital=initial_capital,
-        commission_per_trade=settings.backtest_commission_per_trade,
-        slippage_bps=settings.backtest_slippage_bps,
+        **CostModel.from_params(params).engine_kwargs(),
     )

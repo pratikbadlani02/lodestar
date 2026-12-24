@@ -10,6 +10,18 @@ import {
 } from '../components/ui/primitives'
 import { currencySymbolOf } from '../lib/MarketContext'
 
+// "2 bps slippage · $1 + 0.05% commission" from the backtest's own params; the
+// server's defaults (2 bps, no commission) apply to anything not set.
+function costAssumptions(params) {
+  const p = params || {}
+  const num = (k) => (p[k] === undefined || p[k] === null || p[k] === '' ? null : Number(p[k]))
+  const slip = num('slippage_bps') ?? 2
+  const flat = num('commission_per_trade') ?? 0
+  const pct = num('commission_pct') ?? 0
+  const comm = [flat ? `$${flat}` : null, pct ? `${pct}%` : null].filter(Boolean).join(' + ')
+  return `${slip} bps slippage · ${comm ? `${comm} commission` : 'no commission'}`
+}
+
 export default function BacktestDetail() {
   const { id } = useParams()
   const [bt, setBt] = useState(null)
@@ -48,8 +60,8 @@ export default function BacktestDetail() {
         <Card className="p-5"><SkeletonRows count={4} cols={5} /></Card>
       ) : (
         <div className="space-y-3">
-          <StatGrid cols={5}>
-            <Stat label="Final Equity" value={bt.final_equity ? `${ccy}${Number(bt.final_equity).toLocaleString()}` : '—'} big />
+          <StatGrid cols={6}>
+            <Stat label="Final Equity" value={bt.final_equity ? `${ccy}${Number(bt.final_equity).toLocaleString(undefined, { maximumFractionDigits: 0 })}` : '—'} big />
             <Stat
               label="Total Return"
               value={bt.total_return_pct !== null ? `${Number(bt.total_return_pct).toFixed(2)}%` : '—'}
@@ -64,6 +76,12 @@ export default function BacktestDetail() {
               big
             />
             <Stat label="Win Rate" value={bt.win_rate_pct !== null ? `${Number(bt.win_rate_pct).toFixed(1)}%` : '—'} big />
+            <Stat
+              label="Trading Costs"
+              value={bt.total_costs != null ? `${ccy}${Number(bt.total_costs).toLocaleString(undefined, { maximumFractionDigits: 0 })}` : '—'}
+              sub={costAssumptions(bt.params) || undefined}
+              big
+            />
           </StatGrid>
 
           {bt.error && <Alert variant="error" title="Backtest error"><pre className="font-mono whitespace-pre-wrap text-2xs">{bt.error}</pre></Alert>}

@@ -20,6 +20,7 @@ import pandas as pd
 
 from app.core.logging import get_logger
 from app.core.models import OrderSide
+from app.services.costs import CostLedger, CostModel
 from app.strategies.cross_sectional import get_xs_strategy
 
 logger = get_logger(__name__)
@@ -33,12 +34,14 @@ class PortfolioBacktestEngine:
         initial_capital: Decimal,
         commission_per_trade: float = 0.0,
         slippage_bps: float = 2.0,
+        commission_pct: float = 0.0,
     ):
         self.strategy = get_xs_strategy(strategy_type, params)
         self.params = {**self.strategy.default_params, **(params or {})}
         self.initial_capital = float(initial_capital)
-        self.commission = commission_per_trade
-        self.slippage = slippage_bps / 10_000.0
+        self.costs = CostModel(slippage_bps=slippage_bps, commission_per_trade=commission_per_trade,
+                               commission_pct=commission_pct)
+        self.slippage = self.costs.slippage
         self.rebalance_days = max(1, int(self.params.get("rebalance_days", 21)))
         self.required_bars = self.strategy.required_bars
 
@@ -58,6 +61,7 @@ class PortfolioBacktestEngine:
         if n < self.required_bars + 2:
             raise ValueError(f"Not enough aligned data: {n} common bars")
 
+        ledger = CostLedger(self.costs)
         cash = self.initial_capital
         pos = {s: 0.0 for s in symbols}
         entry_px = {s: 0.0 for s in symbols}
@@ -70,7 +74,8 @@ class PortfolioBacktestEngine:
 
         def _close_trade(s, qty, entry_price, entry_time, exit_price, exit_time, reason):
             # qty is SIGNED (long > 0, short < 0); pnl works for both sides.
-            pnl = (exit_price - entry_price) * qty - 2 * self.commission
+            # Round-trip commission on the entry and exit notionals (slippage is already in the fills).
+            pnl = (exit_price - entry_price) * qty - self.costs.fee(entry_price * abs(qty)) - self.costs.fee(exit_price * abs(qty))
             pnl_pct = ((exit_price / entry_price - 1.0) * 100 * (1 if qty >= 0 else -1)) if entry_price else 0.0
             trades.append({
                 "symbol": s, "side": OrderSide.BUY.value if qty > 0 else OrderSide.SELL.value,
@@ -108,7 +113,8 @@ class PortfolioBacktestEngine:
                         desired = math.floor((w * equity) / (px * (1 + self.slippage))) if w > 0 else 0
                         if desired < pos[s]:
                             sell_qty = pos[s] - desired
-                            cash += sell_qty * px * (1 - self.slippage) - self.commission
+                            ledger.note_slippage(sell_qty, px)
+                            cash += sell_qty * px * (1 - self.slippage) - ledger.pay_fee(sell_qty * px * (1 - self.slippage))
                             if desired == 0 and pos[s] > 0:
                                 _close_trade(s, pos[s], entry_px[s], entry_t[s], px * (1 - self.slippage), nt, f"rotated out (w={w:.2f})")
                                 entry_px[s], entry_t[s] = 0.0, None
@@ -125,12 +131,12 @@ class PortfolioBacktestEngine:
                         add = desired - pos[s]
                         if add <= 0:
                             continue
-                        cost = add * fill + self.commission
-                        if cost > cash:
-                            add = max(0, math.floor((cash - self.commission) / fill))
-                            cost = add * fill + self.commission
+                        if add * fill + self.costs.fee(add * fill) > cash:
+                            add = self.costs.max_qty(cash, fill)
                         if add <= 0:
                             continue
+                        ledger.note_slippage(add, px)
+                        cost = add * fill + ledger.pay_fee(add * fill)
                         if pos[s] == 0:
                             entry_px[s], entry_t[s] = fill, nt
                         else:
@@ -157,10 +163,13 @@ class PortfolioBacktestEngine:
                             continue
                         delta = desired - old
                         # Cash: buy at ask, sell/short at bid.
+                        ledger.note_slippage(delta, px)
                         if delta > 0:
-                            cash -= delta * px * (1 + self.slippage) + self.commission
+                            leg = delta * px * (1 + self.slippage)
+                            cash -= leg + ledger.pay_fee(leg)
                         else:
-                            cash += (-delta) * px * (1 - self.slippage) - self.commission
+                            leg = (-delta) * px * (1 - self.slippage)
+                            cash += leg - ledger.pay_fee(leg)
                         if old == 0:
                             entry_px[s], entry_t[s] = fill, nt
                         elif (old > 0) == (desired > 0) and desired != 0:
@@ -181,14 +190,16 @@ class PortfolioBacktestEngine:
         last_t = times[-1]
         for s in symbols:
             if pos[s] != 0:
-                px = float(closes[s].iloc[-1])
-                cash += pos[s] * px - self.commission
+                ref = float(closes[s].iloc[-1])
+                px = ref * (1 - self.slippage) if pos[s] > 0 else ref * (1 + self.slippage)  # sell at bid / cover at ask
+                ledger.note_slippage(pos[s], ref)
+                cash += pos[s] * px - ledger.pay_fee(pos[s] * px)
                 _close_trade(s, pos[s], entry_px[s], entry_t[s], px, last_t, "backtest_end_liquidation")
                 pos[s] = 0.0
 
-        return self._metrics(cash, equity_curve, trades)
+        return self._metrics(cash, equity_curve, trades, ledger)
 
-    def _metrics(self, final_cash, equity_curve, trades) -> dict[str, Any]:
+    def _metrics(self, final_cash, equity_curve, trades, ledger) -> dict[str, Any]:
         final_equity = final_cash
         total_return_pct = (final_equity / self.initial_capital - 1.0) * 100
         sharpe = 0.0
@@ -213,4 +224,5 @@ class PortfolioBacktestEngine:
             "total_trades": len(trades),
             "trades": trades,
             "equity_curve": equity_curve,
+            "total_costs": Decimal(str(round(ledger.total, 2))),
         }

@@ -199,6 +199,7 @@ class Backtest(Base):
     max_drawdown_pct: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 4), nullable=True)
     win_rate_pct:    Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 4), nullable=True)
     total_trades:    Mapped[int]       = mapped_column(Integer, default=0)
+    total_costs:     Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 2), nullable=True)  # slippage + commission paid
     equity_curve:    Mapped[list]      = mapped_column(JSON, default=list)
     error:           Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at:      Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now())

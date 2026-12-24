@@ -23,6 +23,7 @@ import pandas as pd
 
 from app.core.logging import get_logger
 from app.core.models import OrderSide
+from app.services.costs import CostLedger, CostModel
 from app.strategies.base import Signal, SignalType
 from app.strategies.registry import get_strategy
 
@@ -30,12 +31,14 @@ logger = get_logger(__name__)
 
 
 class SignalPortfolioEngine:
-    def __init__(self, strategy_type, params, initial_capital, commission_per_trade=0.0, slippage_bps=2.0):
+    def __init__(self, strategy_type, params, initial_capital, commission_per_trade=0.0, slippage_bps=2.0,
+                 commission_pct=0.0):
         self.strategy = get_strategy(strategy_type, params)
         self.params = params or {}
         self.initial_capital = float(initial_capital)
-        self.commission = commission_per_trade
-        self.slippage = slippage_bps / 10_000.0
+        self.costs = CostModel(slippage_bps=slippage_bps, commission_per_trade=commission_per_trade,
+                               commission_pct=commission_pct)
+        self.slippage = self.costs.slippage
         self.required_bars = self.strategy.required_bars
 
     def run(self, data: dict[str, pd.DataFrame]) -> dict[str, Any]:
@@ -71,11 +74,13 @@ class SignalPortfolioEngine:
         pos = {s: 0.0 for s in symbols}
         entry_px = {s: 0.0 for s in symbols}
         entry_t = {s: None for s in symbols}
+        entry_fee = {s: 0.0 for s in symbols}
+        ledger = CostLedger(self.costs)
         trades, equity_curve = [], []
 
-        def close_trade(s, exit_price, exit_time, reason):
+        def close_trade(s, exit_price, exit_time, reason, exit_fee):
             qty = pos[s]
-            pnl = (exit_price - entry_px[s]) * qty - 2 * self.commission
+            pnl = (exit_price - entry_px[s]) * qty - entry_fee[s] - exit_fee
             trades.append({
                 "symbol": s, "side": OrderSide.BUY.value,
                 "entry_time": entry_t[s].to_pydatetime() if hasattr(entry_t[s], "to_pydatetime") else entry_t[s],
@@ -101,9 +106,12 @@ class SignalPortfolioEngine:
                 if sig is not None and sig.signal in (SignalType.SELL, SignalType.CLOSE):
                     px = float(opens[s].iloc[i + 1])
                     if np.isfinite(px) and px > 0:
-                        cash += pos[s] * px * (1 - self.slippage) - self.commission
-                        close_trade(s, px * (1 - self.slippage), nt, sig.reason)
-                        pos[s] = 0.0; entry_px[s] = 0.0; entry_t[s] = None
+                        sell_px = px * (1 - self.slippage)
+                        ledger.note_slippage(pos[s], px)
+                        fee = ledger.pay_fee(pos[s] * sell_px)
+                        cash += pos[s] * sell_px - fee
+                        close_trade(s, sell_px, nt, sig.reason, fee)
+                        pos[s] = 0.0; entry_px[s] = 0.0; entry_t[s] = None; entry_fee[s] = 0.0
             # 2) Process BUY signals → draw from shared cash (no forced selling).
             held = sum(1 for s in symbols if pos[s] > 0)
             for s in symbols:
@@ -120,9 +128,11 @@ class SignalPortfolioEngine:
                     equity = cash + sum(pos[k] * float(closes[k].iloc[i]) for k in symbols)
                     budget = min(equity / max_pos, cash * 0.99)
                     fill = px * (1 + self.slippage)
-                    qty = math.floor(budget / fill)
+                    qty = self.costs.max_qty(budget, fill)
                     if qty > 0:
-                        cash -= qty * fill + self.commission
+                        ledger.note_slippage(qty, px)
+                        entry_fee[s] = ledger.pay_fee(qty * fill)
+                        cash -= qty * fill + entry_fee[s]
                         pos[s] = qty; entry_px[s] = fill; entry_t[s] = nt
                         held += 1
 
@@ -133,9 +143,12 @@ class SignalPortfolioEngine:
         last_t = times[-1]
         for s in symbols:
             if pos[s] > 0:
-                px = float(closes[s].iloc[-1])
-                cash += pos[s] * px - self.commission
-                close_trade(s, px, last_t, "backtest_end_liquidation")
+                ref = float(closes[s].iloc[-1])
+                px = ref * (1 - self.slippage)
+                ledger.note_slippage(pos[s], ref)
+                fee = ledger.pay_fee(pos[s] * px)
+                cash += pos[s] * px - fee
+                close_trade(s, px, last_t, "backtest_end_liquidation", fee)
                 pos[s] = 0.0
 
         total_return_pct = (cash / self.initial_capital - 1.0) * 100
@@ -157,4 +170,5 @@ class SignalPortfolioEngine:
             "total_trades": len(trades),
             "trades": trades,
             "equity_curve": equity_curve,
+            "total_costs": Decimal(str(round(ledger.total, 2))),
         }

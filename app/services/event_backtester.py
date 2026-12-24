@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from app.core.models import OrderSide
+from app.services.costs import CostLedger, CostModel
 
 EVENT_REGISTRY: dict[str, dict[str, Any]] = {
     "pead": {
@@ -40,10 +41,13 @@ def list_event_strategies() -> list[dict]:
 
 
 class EventBacktestEngine:
-    def __init__(self, strategy_type, params, initial_capital, commission_per_trade=0.0, slippage_bps=2.0):
+    def __init__(self, strategy_type, params, initial_capital, commission_per_trade=0.0, slippage_bps=2.0,
+                 commission_pct=0.0):
         self.params = {**EVENT_REGISTRY[strategy_type], **(params or {})}
         self.initial_capital = float(initial_capital)
-        self.slippage = slippage_bps / 10_000.0
+        self.costs = CostModel(slippage_bps=slippage_bps, commission_per_trade=commission_per_trade,
+                               commission_pct=commission_pct)
+        self.slippage = self.costs.slippage
         self.required_bars = 5
 
     def run(self, symbol: str, df: pd.DataFrame, events: list[dict]) -> dict[str, Any]:
@@ -86,6 +90,8 @@ class EventBacktestEngine:
         signals.sort()
 
         cash = self.initial_capital
+        ledger = CostLedger(self.costs)
+        entry_fee = 0.0
         equity_curve, trades = [], []
         pos_qty = 0.0
         entry_px = 0.0
@@ -99,20 +105,26 @@ class EventBacktestEngine:
             if pos_qty == 0 and sig_ptr < len(signals) and signals[sig_ptr][0] <= i:
                 _, direction, sp = signals[sig_ptr]
                 sig_ptr += 1
-                fill = float(opens.iloc[i + 1]) * (1 + self.slippage * direction)
-                qty = math.floor((cash * 0.95) / fill)
+                ref = float(opens.iloc[i + 1])
+                fill = ref * (1 + self.slippage * direction)
+                qty = self.costs.max_qty(cash * 0.95, fill)
                 if qty > 0:
                     pos_qty = qty * direction
                     entry_px = fill
                     entry_t = times.iloc[i + 1]
                     exit_i = min(n - 1, i + 1 + drift)
-                    cash -= qty * fill if direction > 0 else -qty * fill  # short: receive proceeds
+                    ledger.note_slippage(qty, ref)
+                    entry_fee = ledger.pay_fee(qty * fill)
+                    cash -= (qty * fill if direction > 0 else -qty * fill) + entry_fee  # short: receive proceeds
             # Close when the drift window ends.
             elif pos_qty != 0 and exit_i is not None and i + 1 >= exit_i:
-                fill = float(opens.iloc[i + 1]) * (1 - self.slippage * (1 if pos_qty > 0 else -1))
+                ref = float(opens.iloc[i + 1])
+                fill = ref * (1 - self.slippage * (1 if pos_qty > 0 else -1))
                 qty = abs(pos_qty)
-                cash += qty * fill if pos_qty > 0 else -qty * fill
-                pnl = (fill - entry_px) * pos_qty
+                ledger.note_slippage(qty, ref)
+                exit_fee = ledger.pay_fee(qty * fill)
+                cash += (qty * fill if pos_qty > 0 else -qty * fill) - exit_fee
+                pnl = (fill - entry_px) * pos_qty - entry_fee - exit_fee
                 trades.append({
                     "symbol": symbol, "side": OrderSide.BUY.value if pos_qty > 0 else OrderSide.SELL.value,
                     "entry_time": entry_t.to_pydatetime(), "exit_time": times.iloc[i + 1].to_pydatetime(),
@@ -121,15 +133,18 @@ class EventBacktestEngine:
                     "pnl_pct": Decimal(str(round((fill / entry_px - 1) * 100 * (1 if pos_qty > 0 else -1), 4))),
                     "reason": f"PEAD {'long beat' if pos_qty > 0 else 'short miss'}",
                 })
-                pos_qty = 0.0; entry_px = 0.0; entry_t = None; exit_i = None
+                pos_qty = 0.0; entry_px = 0.0; entry_t = None; exit_i = None; entry_fee = 0.0
 
             eq = cash + pos_qty * float(close.iloc[i + 1])
             equity_curve.append({"t": times.iloc[i + 1].isoformat(), "equity": round(eq, 2)})
 
         if pos_qty != 0:
-            fill = float(close.iloc[-1])
-            cash += abs(pos_qty) * fill if pos_qty > 0 else -abs(pos_qty) * fill
-            pnl = (fill - entry_px) * pos_qty
+            ref = float(close.iloc[-1])
+            fill = ref * (1 - self.slippage * (1 if pos_qty > 0 else -1))
+            ledger.note_slippage(abs(pos_qty), ref)
+            exit_fee = ledger.pay_fee(abs(pos_qty) * fill)
+            cash += (abs(pos_qty) * fill if pos_qty > 0 else -abs(pos_qty) * fill) - exit_fee
+            pnl = (fill - entry_px) * pos_qty - entry_fee - exit_fee
             trades.append({
                 "symbol": symbol, "side": OrderSide.BUY.value if pos_qty > 0 else OrderSide.SELL.value,
                 "entry_time": entry_t.to_pydatetime(), "exit_time": times.iloc[-1].to_pydatetime(),
@@ -157,4 +172,5 @@ class EventBacktestEngine:
             "total_trades": len(trades),
             "trades": trades,
             "equity_curve": equity_curve,
+            "total_costs": Decimal(str(round(ledger.total, 2))),
         }

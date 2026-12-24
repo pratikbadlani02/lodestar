@@ -107,6 +107,15 @@ into those columns. Rules are off unless set. `run_backtest` also loads indicato
 bars before `start_date` and passes `eval_start`, so trading (and metrics) start on
 `start_date`.
 
+**Trading costs.** Every engine except options charges slippage and commission per fill via
+`services/costs.py` (`CostModel`). Set `slippage_bps`, `commission_per_trade` ($ per fill) and
+`commission_pct` (% of the fill's notional) in the backtest's `params`; unset values fall back to
+`BACKTEST_SLIPPAGE_BPS` (2), `BACKTEST_COMMISSION_PER_TRADE` (0) and `BACKTEST_COMMISSION_PCT` (0).
+`POST /api/backtests` rejects bad values with a 400 (options backtests reject cost settings, since they
+don't model them). Results carry `total_costs` (slippage + commission, stored in `backtests.total_costs`).
+Open positions are liquidated at the end of a run *with* costs. Costs matter: `dip_buy` is about
++20% a year at 2 bps and negative by 50 bps (`research/README.md`).
+
 **Live execution is long-only, one position per symbol**: `run_active_strategies` skips a BUY
 when the symbol is already held and a SELL/CLOSE when it is not (never opens a short).
 
@@ -121,7 +130,7 @@ data) before trusting a backtest — in-sample optimisation on one stock is most
   `values_callable=lambda x: [e.value for e in x]` so asyncpg sends enum **values**
   (`"pending"`) not names (`"PENDING"`) — keep this on any new `Enum` column or inserts
   break. Enums also use `create_type=False` (migrations own the PG type).
-- **Migrations**: `alembic/versions/` (`0001` … `0004`). Schema changes go through
+- **Migrations**: `alembic/versions/` (`0001` … `0006`). Schema changes go through
   Alembic, never `create_all`. `alembic/env.py` reads `DATABASE_URL` from env.
 - **DB access**: async SQLAlchemy 2.0. Use `AsyncSessionLocal()` from `app/core/db.py`.
   Two URLs in config: `database_url` (asyncpg, app) and `database_url_sync` (psycopg2,

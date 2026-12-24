@@ -119,7 +119,9 @@ Strategies live in `app/strategies/` and are registered in
 `app/strategies/registry.py`. Each subclasses `BaseStrategy`, declares its `name`,
 `required_bars`, and `default_params`, and implements `generate_signal(symbol, df)` over
 an OHLCV DataFrame. Backtests additionally support cross-sectional/portfolio, options,
-event-driven, and market-making engines (see `CLAUDE.md` for the routing).
+and event-driven engines (see `CLAUDE.md` for the routing). Backtests charge slippage
+(2 bps) and optional commission on every fill; override per backtest with `slippage_bps`,
+`commission_per_trade`, `commission_pct` in its params, or globally via `BACKTEST_*` env vars.
 
 ## Going Live (read carefully)
 

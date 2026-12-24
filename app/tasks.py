@@ -27,6 +27,7 @@ from app.core.models import (
 )
 from app.services.alerts import emit_alert
 from app.services.backtester import create_engine
+from app.services.costs import CostModel
 from app.services.broker import AlpacaError, get_broker
 from app.services.control import is_strategies_enabled
 from app.services.execution import execute_order, sync_order_status
@@ -416,7 +417,8 @@ async def run_backtest(backtest_id: UUID) -> dict:
                     await db.commit()
                     return {"status": "failed"}
 
-                engine = PortfolioBacktestEngine(bt.strategy_type, bt.params, bt.initial_capital)
+                engine = PortfolioBacktestEngine(bt.strategy_type, bt.params, bt.initial_capital,
+                                                 **CostModel.from_params(bt.params).engine_kwargs())
                 res = await asyncio.to_thread(lambda: engine.run(data))
                 for t in res["trades"]:
                     db.add(BacktestTrade(backtest_id=bt.id, **t))
@@ -427,6 +429,7 @@ async def run_backtest(backtest_id: UUID) -> dict:
                 bt.max_drawdown_pct = res["max_drawdown_pct"]
                 bt.win_rate_pct = res["win_rate_pct"]
                 bt.total_trades = res["total_trades"]
+                bt.total_costs = res.get("total_costs")
                 bt.equity_curve = res["equity_curve"][:5000]
                 bt.completed_at = datetime.now(timezone.utc)
                 await db.commit()
@@ -447,6 +450,7 @@ async def run_backtest(backtest_id: UUID) -> dict:
                 bt.max_drawdown_pct = res["max_drawdown_pct"]
                 bt.win_rate_pct = res["win_rate_pct"]
                 bt.total_trades = res["total_trades"]
+                bt.total_costs = res.get("total_costs")
                 bt.equity_curve = res["equity_curve"][:5000]
                 bt.completed_at = datetime.now(timezone.utc)
                 await db.commit()
@@ -480,7 +484,8 @@ async def run_backtest(backtest_id: UUID) -> dict:
                     bt.status = BacktestStatus.FAILED; bt.error = "Not enough data"; await db.commit(); return {"status": "failed"}
                 surp = await get_earnings_surprise(sym)
                 events = [{"quarter": h.get("quarter"), "surprise_pct": h.get("surprise_pct")} for h in (surp.get("history") or [])]
-                engine = EventBacktestEngine(bt.strategy_type, bt.params, bt.initial_capital)
+                engine = EventBacktestEngine(bt.strategy_type, bt.params, bt.initial_capital,
+                                             **CostModel.from_params(bt.params).engine_kwargs())
                 res = await asyncio.to_thread(lambda: engine.run(sym, df, events))
                 await _persist(res)
                 return {"status": "completed", "return_pct": float(bt.total_return_pct)}
@@ -500,7 +505,8 @@ async def run_backtest(backtest_id: UUID) -> dict:
                         data[symbol] = sdf
                 if len(data) < 2:
                     bt.status = BacktestStatus.FAILED; bt.error = "Need ≥2 symbols with data"; await db.commit(); return {"status": "failed"}
-                engine = SignalPortfolioEngine(bt.strategy_type, bt.params, bt.initial_capital)
+                engine = SignalPortfolioEngine(bt.strategy_type, bt.params, bt.initial_capital,
+                                               **CostModel.from_params(bt.params).engine_kwargs())
                 res = await asyncio.to_thread(lambda: engine.run(data))
                 await _persist(res)
                 return {"status": "completed", "return_pct": float(bt.total_return_pct)}
@@ -508,6 +514,7 @@ async def run_backtest(backtest_id: UUID) -> dict:
             all_trades: list = []
             combined_curve: list[dict] = []
             final_equities: list[float] = []
+            total_costs = Decimal("0")
 
             # Indicators need history before the first trading day: load enough
             # warm-up bars (calendar days ≈ 1.6 × bars) and let the engine trade
@@ -542,6 +549,7 @@ async def run_backtest(backtest_id: UUID) -> dict:
                 res = await asyncio.to_thread(_simulate)
                 all_trades.extend(res["trades"])
                 final_equities.append(float(res["final_equity"]))
+                total_costs += res.get("total_costs", Decimal("0"))
                 combined_curve.extend(res["equity_curve"])
 
             if not final_equities:
@@ -564,6 +572,7 @@ async def run_backtest(backtest_id: UUID) -> dict:
             bt.total_return_pct = Decimal(str(round(total_return, 4)))
             bt.win_rate_pct = Decimal(str(round(win_rate, 4)))
             bt.total_trades = len(all_trades)
+            bt.total_costs = total_costs
             bt.equity_curve = combined_curve[:5000]
             bt.completed_at = datetime.now(timezone.utc)
 

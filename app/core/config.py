@@ -85,7 +85,8 @@ class Settings(BaseSettings):
 
     # ── Backtesting ────────────────────────────────────────────
     backtest_default_capital: float = 100_000.0
-    backtest_commission_per_trade: float = 0.0  # Alpaca is commission-free
+    backtest_commission_per_trade: float = 0.0  # dollars per fill (Alpaca is commission-free)
+    backtest_commission_pct: float = 0.0        # percent of notional per fill (e.g. 0.05 = 5 bps)
     backtest_slippage_bps: float = 2.0  # basis points
 
     @field_validator("secret_key")

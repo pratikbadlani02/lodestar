@@ -169,6 +169,7 @@ class BacktestRead(BaseModel):
     max_drawdown_pct: Optional[Decimal]
     win_rate_pct: Optional[Decimal]
     total_trades: int
+    total_costs: Optional[Decimal] = None
     equity_curve: list[dict[str, Any]]
     error: Optional[str]
     created_at: datetime

@@ -112,7 +112,7 @@ export default function Backtests() {
       name: `${bt.name} (copy)`,
       strategy_type: bt.strategy_type,
       symbols: (bt.symbols || []).join(', '),
-      params: JSON.stringify(bt.params || {}, null, 2),
+      params: bt.params || {},
       initial_capital: bt.initial_capital || '100000',
       start_date: bt.start_date?.slice(0, 10) || '',
       end_date:   bt.end_date?.slice(0, 10) || '',
@@ -354,6 +354,8 @@ function BacktestStatusPill({ status }) {
   )
 }
 
+const COST_KEYS = ['slippage_bps', 'commission_per_trade', 'commission_pct']
+
 function CreateBacktestModal({ seed, onClose, onCreated }) {
   const [name, setName] = useState(seed?.name || '')
   const [strategyType, setStrategyType] = useState(seed?.strategy_type || 'sma_crossover')
@@ -361,7 +363,14 @@ function CreateBacktestModal({ seed, onClose, onCreated }) {
   const [capital, setCapital] = useState(seed?.initial_capital || '100000')
   const [startDate, setStartDate] = useState(seed?.start_date || new Date(Date.now() - 365*24*3600*1000).toISOString().slice(0, 10))
   const [endDate, setEndDate] = useState(seed?.end_date || new Date().toISOString().slice(0, 10))
-  const [params, setParams] = useState(seed?.params || '{}')
+  // Cost settings live in their own fields; a duplicated backtest's values are pulled out of its params.
+  const seedParams = seed?.params && typeof seed.params === 'object' ? { ...seed.params } : null
+  const seedCosts = {}
+  for (const k of COST_KEYS) { if (seedParams && seedParams[k] != null) seedCosts[k] = String(seedParams[k]); if (seedParams) delete seedParams[k] }
+  const [params, setParams] = useState(seedParams ? JSON.stringify(seedParams, null, 2) : '{}')
+  const [slippage, setSlippage] = useState(seedCosts.slippage_bps ?? '')
+  const [commFlat, setCommFlat] = useState(seedCosts.commission_per_trade ?? '')
+  const [commPct, setCommPct]   = useState(seedCosts.commission_pct ?? '')
   const [types, setTypes] = useState([])
   const [err, setErr] = useState(null)
   const [paramsErr, setParamsErr] = useState(null)
@@ -391,6 +400,11 @@ function CreateBacktestModal({ seed, onClose, onCreated }) {
     let parsedParams
     try { parsedParams = JSON.parse(params) }
     catch { setParamsErr('Invalid JSON'); return }
+    if (parsedParams === null || typeof parsedParams !== 'object' || Array.isArray(parsedParams)) { setParamsErr('Must be a JSON object'); return }
+    // Blank cost fields send nothing, so the server defaults apply.
+    for (const [key, val] of [['slippage_bps', slippage], ['commission_per_trade', commFlat], ['commission_pct', commPct]]) {
+      if (String(val).trim() !== '') parsedParams[key] = Number(val)
+    }
     setSubmitting(true)
     try {
       await api.createBacktest({
@@ -443,6 +457,17 @@ function CreateBacktestModal({ seed, onClose, onCreated }) {
         <FormField label="Initial Capital">
           <Input mono type="number" value={capital} onChange={(e) => setCapital(e.target.value)} />
         </FormField>
+        <div className="grid grid-cols-3 gap-3">
+          <FormField label="Slippage (bps)" hint="Default 2. Each fill is this much worse than the market price">
+            <Input mono type="number" min="0" max="500" step="0.5" placeholder="2" value={slippage} onChange={(e) => setSlippage(e.target.value)} />
+          </FormField>
+          <FormField label="Commission ($)" hint="Flat, per fill. Default 0">
+            <Input mono type="number" min="0" max="1000" step="0.01" placeholder="0" value={commFlat} onChange={(e) => setCommFlat(e.target.value)} />
+          </FormField>
+          <FormField label="Commission (%)" hint="Of trade value, per fill. 0.05 = 5 bps">
+            <Input mono type="number" min="0" max="5" step="0.01" placeholder="0" value={commPct} onChange={(e) => setCommPct(e.target.value)} />
+          </FormField>
+        </div>
         <FormField label="Parameters (JSON)" error={paramsErr}>
           <Textarea mono rows={5} value={params} onChange={(e) => setParams(e.target.value)} />
         </FormField>
