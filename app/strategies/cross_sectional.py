@@ -338,8 +338,8 @@ class XSTrendMomentumStrategy(CrossSectionalStrategy):
     evidence and its limits). Each sleeve holds the top `top_n` names by `lookback`-day
     return (skipping the most recent `skip` days, positive returns only), equally weighted;
     the book is `sleeves` such sleeves, each re-ranked every `sleeves * rebalance_days` bars
-    but offset from one another by `rebalance_days`, so no single entry date decides the
-    result (a one-sleeve version swung 1.6x-3.4x over four years on start date alone).
+    but offset from one another by `rebalance_days` (the book = the average of the top-N lists as
+    of now, `rebalance_days`, 2x... bars ago), so no single entry date decides the result (a one-sleeve version swung 1.6x-3.4x over four years on start date alone).
     Risk-off switch: when `benchmark` closes below its `regime_ma`-day average AND that average
     is falling (lower than `regime_slope_days` bars ago) the whole book goes to cash. The slope
     condition matters: with price-below-average alone (`regime_mode="ma"`) the switch whipsawed in
@@ -401,12 +401,12 @@ class XSTrendMomentumStrategy(CrossSectionalStrategy):
                     return {}                               # below a falling average: cash
         closes = {s: df["close"] for s, df in data.items() if s != bench}
         step, sleeves, topn = max(1, int(p["rebalance_days"])), max(1, int(p["sleeves"])), int(p["top_n"])
-        n = len(next(iter(closes.values()))) if closes else 0
-        cycle = step * sleeves
         weights: dict[str, float] = {}
+        # Sleeve j was last re-ranked `j * step` bars ago (sleeve 0 = today), so the book is the
+        # average of the top-N rankings as of now, step, 2*step, ... bars ago. Stateless, and it does
+        # not depend on how much history the caller happens to pass.
         for j in range(sleeves):
-            drop = (n - step * j) % cycle                   # bars since sleeve j last re-ranked
-            for s in self._picks(closes, drop):
+            for s in self._picks(closes, step * j):
                 weights[s] = weights.get(s, 0.0) + 1.0 / (topn * sleeves)
         return weights
 

@@ -81,12 +81,15 @@ n = len(up["S0"])
 expected: dict[str, float] = {}
 closes = {k: v["close"] for k, v in up.items() if k != "SPY"}
 for j in range(sleeves):
-    drop = (n - step * j) % (step * sleeves)
-    for sym in s_slope._picks(closes, drop):
+    for sym in s_slope._picks(closes, step * j):          # sleeve j was last ranked j*step bars ago
         expected[sym] = expected.get(sym, 0.0) + 1.0 / (topn * sleeves)
 check("book == average of the sleeves' picks", expected == w)
 w2 = s_slope.target_weights({k: v.copy() for k, v in up.items()})
 check("deterministic (no hidden state)", w2 == w)
+# the book must not depend on how many bars of history the caller passes (it used to, via len % cycle)
+for trim in (0, 1, 2, 3, 4):
+    wt = s_slope.target_weights({k: v.iloc[trim:].reset_index(drop=True) for k, v in up.items()})
+    check(f"same book with {trim} fewer old bars of history", wt == w)
 # advancing 5 bars brings the next sleeve's rebalance: weights may only change by whole sleeve steps
 w_next = s_slope.target_weights({k: v.iloc[: n - 5].reset_index(drop=True) for k, v in up.items()})
 changed = {k for k in set(w) | set(w_next) if abs(w.get(k, 0) - w_next.get(k, 0)) > 1e-12}

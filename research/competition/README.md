@@ -8,8 +8,8 @@ much should you trust the backtest?
 6-month return, in four staggered weekly sleeves, and go to cash only when the market is below a
 *falling* 200-day average. It is shipped as the `xs_trend_momentum` strategy. On universes frozen at
 the start of each era (so no later winners leak in) it beat both SPY and an equal-weight basket in
-all four eras tested, by a wide margin in three and roughly tied in 2023-26. It also draws down
-43-48% in every era. The headline numbers you get from a sloppier test (60-100% a year) are mostly
+all four eras tested: by a wide margin in three, modestly in 2023-26 (21.8% vs 19.5% for SPY). It
+also draws down 41-49% in every era. The headline numbers you get from a sloppier test (60-100% a year) are mostly
 hindsight; read the "what inflated the first results" section before trusting any single number.
 
 ## How it was done (and the traps on the way)
@@ -91,13 +91,14 @@ the 150 most liquid names on the first day of each era:
 
 | Era | strategy | max DD | equal-weight | SPY |
 |---|---|---|---|---|
-| 2005-18 | 23.0%/yr | -43% | 11.2% | 7.4% |
-| 2019-26 | 32.1% | -43% | 17.9% | 16.5% |
-| 2023-26 | 19.4% | -48% | 17.9% | 19.5% |
-| 2025-26 | 66.1% | -46% | 17.6% | 13.5% |
+| 2005-18 | 23.0%/yr | -41% | 11.2% | 7.4% |
+| 2019-26 | 35.8% | -44% | 17.9% | 16.5% |
+| 2023-26 | 21.8% | -49% | 17.9% | 19.5% |
+| 2025-26 | 51.5% | -46% | 17.6% | 13.5% |
 
-`top_n` 3 beat 4 and 5 in every era (monotonically), lookback 63-189 gave similar results.
-Without the switch: 19.4 / 44.6 / 23.3 / 92.6%/yr but a -68% drawdown in 2005-18.
+`top_n` 3 beat 4 and 5 in every era; lookbacks 63 and 189 gave results of similar size (15.7-37.5%/yr).
+Without the switch: 19.8 / 46.6 / 26.3 / 76.0%/yr but a -68% drawdown in 2005-18; with the plain
+price-below-200d switch: 19.8 / 26.5 / 14.3 / 12.0%/yr.
 
 ## What not to trust
 
@@ -105,8 +106,8 @@ Without the switch: 19.4 / 44.6 / 23.3 / 92.6%/yr but a -68% drawdown in 2005-18
   left the index are missing. This flatters momentum (it buys recent winners, some of which later
   blow up). The hindsight-removal and frozen-universe tests reduce, but cannot remove, this.
 * **One regime.** 2019-26 includes an unusually strong, narrow rally (semiconductors, AI). In the
-  2023-26 frozen-universe test the strategy only matched the market.
-* **Drawdowns of 43-48%** in every era, ~-68% for the unfiltered version in 2008-09. Rank-based
+  2023-26 frozen-universe test the edge over SPY was only about 2 points a year.
+* **Drawdowns of 41-49%** in every era, ~-68% for the unfiltered version in 2008-09. Rank-based
   contests may reward that variance; capital you cannot afford to lose should not.
 * **Single-event spikes.** A name that gaps +177% on news (MRNA, Aug 2026) tops a 6-month ranking and
   gets a full slot. A cap or an event filter was not tested.
