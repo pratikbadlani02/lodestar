@@ -20,6 +20,7 @@ import pandas as pd
 
 from app.core.logging import get_logger
 from app.core.models import OrderSide
+from app.services.backtester import _utc_naive
 from app.services.costs import CostLedger, CostModel
 from app.strategies.cross_sectional import get_xs_strategy
 
@@ -45,7 +46,12 @@ class PortfolioBacktestEngine:
         self.rebalance_days = max(1, int(self.params.get("rebalance_days", 21)))
         self.required_bars = self.strategy.required_bars
 
-    def run(self, data: dict[str, pd.DataFrame]) -> dict[str, Any]:
+    def run(self, data: dict[str, pd.DataFrame], eval_start=None) -> dict[str, Any]:
+        """
+        data: {symbol: OHLCV DataFrame}, possibly with warm-up bars before `eval_start`
+        (the strategy's ranking uses them; trading and metrics start at `eval_start`, and
+        the rebalance cadence is counted from there).
+        """
         symbols = list(data.keys())
         # Align every symbol onto a common trading calendar (intersection).
         close_cols, open_cols = {}, {}
@@ -89,11 +95,20 @@ class PortfolioBacktestEngine:
                 "reason": reason,
             })
 
-        for i in range(self.required_bars, n - 1):
+        first = self.required_bars
+        if eval_start is not None:
+            naive = closes.index.tz_convert("UTC").tz_localize(None) if closes.index.tz is not None else closes.index
+            idx = int(np.searchsorted(naive.values, _utc_naive(eval_start).to_datetime64()))
+            # the decision on bar idx-1 executes at the open of bar idx (the first eval bar)
+            first = max(first, idx - 1)
+            if first >= n - 1:
+                raise ValueError("No bars inside the evaluation window")
+
+        for i in range(first, n - 1):
             t, nt = times[i], times[i + 1]
 
             # Rebalance decision on cadence, using data through bar i.
-            if (i - self.required_bars) % self.rebalance_days == 0:
+            if (i - first) % self.rebalance_days == 0:
                 sub = {s: pd.DataFrame({"close": closes[s].iloc[: i + 1].to_numpy()}) for s in symbols}
                 try:
                     target = self.strategy.target_weights(sub)

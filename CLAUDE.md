@@ -101,7 +101,7 @@ it (see `DEPLOY.md` for the keep-alive pinger).
 
 When adding a new strategy family, add its registry membership and the matching branch here.
 
-**Exit rules & warm-up (single- and multi-symbol engines).** A strategy's params may carry
+**Exit rules & warm-up (single- and multi-symbol engines; warm-up also for the cross-sectional engine).** A strategy's params may carry
 `stop_loss_pct`, `take_profit_pct`, `trailing_stop_pct` and `max_hold_days` (calendar days) —
 the same names as the `Strategy` columns that `services/position_monitor.py` enforces live,
 so backtest and live behave alike. `POST /api/strategies` copies a strategy's own defaults

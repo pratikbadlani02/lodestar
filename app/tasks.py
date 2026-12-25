@@ -396,20 +396,24 @@ async def run_backtest(backtest_id: UUID) -> dict:
         try:
             # ── Cross-sectional (portfolio) strategies: separate engine that
             #    ranks the whole basket and rotates capital (true sector rotation).
-            from app.strategies.cross_sectional import CROSS_SECTIONAL_REGISTRY
+            from app.strategies.cross_sectional import CROSS_SECTIONAL_REGISTRY, get_xs_strategy
             if bt.strategy_type in CROSS_SECTIONAL_REGISTRY:
                 from app.services.portfolio_backtester import PortfolioBacktestEngine
                 data: dict = {}
+                # Ranking needs 70-110 bars of history: load warm-up before start_date and
+                # trade only from start_date (without it these strategies sat out the first
+                # third to half of a one-year backtest).
+                warm_days = int(get_xs_strategy(bt.strategy_type, bt.params).required_bars * 1.6) + 10
+                fetch_start = bt.start_date - timedelta(days=max(60, warm_days))
+                eval_from = pd.Timestamp(bt.start_date)
+                eval_from = eval_from.tz_localize("UTC") if eval_from.tzinfo is None else eval_from.tz_convert("UTC")
                 for symbol in bt.symbols:
-                    await fetch_and_store_bars(
-                        db, symbol=symbol, timeframe="1Day",
-                        start=bt.start_date - timedelta(days=60),
-                    )
+                    await fetch_and_store_bars(db, symbol=symbol, timeframe="1Day", start=fetch_start)
                     df = await get_bars_df(
                         db, symbol=symbol, timeframe="1d",
-                        start=bt.start_date, end=bt.end_date,
+                        start=fetch_start, end=bt.end_date,
                     )
-                    if len(df) >= 50:
+                    if int((pd.to_datetime(df["time"], utc=True) >= eval_from).sum()) >= 50:
                         data[symbol] = df
                 if len(data) < 2:
                     bt.status = BacktestStatus.FAILED
@@ -419,7 +423,7 @@ async def run_backtest(backtest_id: UUID) -> dict:
 
                 engine = PortfolioBacktestEngine(bt.strategy_type, bt.params, bt.initial_capital,
                                                  **CostModel.from_params(bt.params).engine_kwargs())
-                res = await asyncio.to_thread(lambda: engine.run(data))
+                res = await asyncio.to_thread(lambda: engine.run(data, eval_start=bt.start_date))
                 for t in res["trades"]:
                     db.add(BacktestTrade(backtest_id=bt.id, **t))
                 bt.status = BacktestStatus.COMPLETED
