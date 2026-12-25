@@ -89,6 +89,8 @@ it (see `DEPLOY.md` for the keep-alive pinger).
 `strategy_type`, checked in this order:
 1. **Cross-sectional / portfolio** (`strategies/cross_sectional.py`,
    `CROSS_SECTIONAL_REGISTRY` — `xs_momentum`, `xs_multifactor`, `risk_parity`, …) → `PortfolioBacktestEngine`, ranks a basket and rotates capital.
+   `xs_trend_momentum` is the competition-study strategy: put SPY in the symbol list (read for its risk-off
+   switch, never held) and run with `rebalance_days` 5; see `research/competition/README.md`.
 2. **Options / volatility** (`services/options_backtester.py`, `OPTIONS_REGISTRY`) →
    `OptionsBacktestEngine` (Black-Scholes priced).
 3. **Event-driven / PEAD** (`services/event_backtester.py`, `EVENT_REGISTRY`) →
@@ -110,7 +112,7 @@ bars before `start_date` and passes `eval_start`, so trading (and metrics) start
 `start_date`.
 
 `python scripts/check_engine_parity.py` (no DB needed) verifies a one-symbol run is identical through both
-engines; run it after changing either one.
+engines; run it after changing either one. `python scripts/check_xs_trend_momentum.py` checks the trend-momentum strategy.
 
 **Trading costs.** Every engine except options charges slippage and commission per fill via
 `services/costs.py` (`CostModel`). Set `slippage_bps`, `commission_per_trade` ($ per fill) and
@@ -126,7 +128,8 @@ when the symbol is already held and a SELL/CLOSE when it is not (never opens a s
 
 **Strategy evidence.** `research/README.md` documents how `dip_buy` was found and
 validated, the honest size of its edge, and why a dozen older strategies were retired.
-Review any new strategy the same way (many windows/stocks, a final exam on untouched
+`research/competition/README.md` does it for a US momentum strategy and lists the traps (universe
+hindsight inflated results ~25 pts/yr; start-date luck; survivorship). Review any new strategy the same way (many windows/stocks, a final exam on untouched
 data) before trusting a backtest — in-sample optimisation on one stock is mostly noise.
 
 ## Data & persistence

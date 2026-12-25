@@ -331,6 +331,86 @@ class XSVolManagedStrategy(CrossSectionalStrategy):
         return {s: base_w * scale for s in ranked}
 
 
+class XSTrendMomentumStrategy(CrossSectionalStrategy):
+    """Concentrated momentum with staggered sleeves and a market risk-off switch.
+
+    Found by the competition study in `research/competition/` (read its README for the
+    evidence and its limits). Each sleeve holds the top `top_n` names by `lookback`-day
+    return (skipping the most recent `skip` days, positive returns only), equally weighted;
+    the book is `sleeves` such sleeves, each re-ranked every `sleeves * rebalance_days` bars
+    but offset from one another by `rebalance_days`, so no single entry date decides the
+    result (a one-sleeve version swung 1.6x-3.4x over four years on start date alone).
+    Risk-off switch: when `benchmark` closes below its `regime_ma`-day average AND that average
+    is falling (lower than `regime_slope_days` bars ago) the whole book goes to cash. The slope
+    condition matters: with price-below-average alone (`regime_mode="ma"`) the switch whipsawed in
+    bull markets and gave up about half the 2019-26 return; with the slope it cut the 2008 loss
+    from -36% to -12% while keeping most of the upside.
+
+    Basket: put the stocks to rank PLUS the benchmark (default "SPY") in the symbol list;
+    the benchmark is read for the regime switch and never held. Run the engine with
+    `rebalance_days` equal to this strategy's `rebalance_days` (default 5 = weekly), since
+    each call re-derives every sleeve's holdings from history (it keeps no state).
+    """
+    name = "xs_trend_momentum"
+    description = ("Concentrated momentum: top-N by lookback return in staggered weekly sleeves, "
+                   "cash when the benchmark is below a falling 200-day average")
+    required_bars = 200
+    default_params = {
+        "lookback": 126,        # ~6 months
+        "skip": 5,              # ignore the latest week (short-term reversal)
+        "top_n": 3,             # names per sleeve; each held at 1/top_n of its sleeve
+        "rebalance_days": 5,    # one sleeve re-ranks every call (weekly)
+        "sleeves": 4,           # staggered sleeves -> each name re-ranked every ~month
+        "benchmark": "SPY",     # market gauge for the regime switch; never held ("" = no switch)
+        "regime_ma": 200,
+        "regime_mode": "ma_slope",   # "ma_slope": below a FALLING average; "ma": below the average
+        "regime_slope_days": 21,
+    }
+
+    def __init__(self, params: dict[str, Any] | None = None):
+        super().__init__(params)
+        p = self.params
+        step, sleeves = max(1, int(p["rebalance_days"])), max(1, int(p["sleeves"]))
+        self.required_bars = max(int(p["regime_ma"]) + int(p["regime_slope_days"]) if p["benchmark"] else 0,
+                                 int(p["lookback"]) + int(p["skip"]) + step * (sleeves - 1) + 1)
+
+    def _picks(self, closes: dict[str, pd.Series], drop: int) -> list[str]:
+        """Top-N names as they would have been ranked `drop` bars ago."""
+        lb, skip, topn = int(self.params["lookback"]), int(self.params["skip"]), int(self.params["top_n"])
+        scored: dict[str, float] = {}
+        for s, c in closes.items():
+            c = c.iloc[: len(c) - drop] if drop else c
+            if len(c) < lb + skip + 1:
+                continue
+            base = float(c.iloc[-1 - lb])
+            if base > 0:
+                scored[s] = float(c.iloc[-1 - skip]) / base - 1.0
+        elig = [s for s, v in scored.items() if v > 0]
+        return sorted(elig, key=lambda s: scored[s], reverse=True)[:topn]
+
+    def target_weights(self, data: dict[str, pd.DataFrame]) -> dict[str, float]:
+        p = self.params
+        bench, ma = p["benchmark"], int(p["regime_ma"])
+        if bench and bench in data:
+            b = data[bench]["close"]
+            if len(b) >= ma and float(b.iloc[-1]) <= float(b.iloc[-ma:].mean()):
+                if p["regime_mode"] != "ma_slope":
+                    return {}                               # risk-off: cash
+                k = int(p["regime_slope_days"])
+                if len(b) >= ma + k and float(b.iloc[-ma:].mean()) < float(b.iloc[-ma - k: -k].mean()):
+                    return {}                               # below a falling average: cash
+        closes = {s: df["close"] for s, df in data.items() if s != bench}
+        step, sleeves, topn = max(1, int(p["rebalance_days"])), max(1, int(p["sleeves"])), int(p["top_n"])
+        n = len(next(iter(closes.values()))) if closes else 0
+        cycle = step * sleeves
+        weights: dict[str, float] = {}
+        for j in range(sleeves):
+            drop = (n - step * j) % cycle                   # bars since sleeve j last re-ranked
+            for s in self._picks(closes, drop):
+                weights[s] = weights.get(s, 0.0) + 1.0 / (topn * sleeves)
+        return weights
+
+
 CROSS_SECTIONAL_REGISTRY: dict[str, type[CrossSectionalStrategy]] = {
     XSMomentumStrategy.name:        XSMomentumStrategy,
     XSMultiFactorStrategy.name:     XSMultiFactorStrategy,
@@ -339,6 +419,7 @@ CROSS_SECTIONAL_REGISTRY: dict[str, type[CrossSectionalStrategy]] = {
     XSAccelMomentumStrategy.name:   XSAccelMomentumStrategy,
     XSAccelSharpeStrategy.name:     XSAccelSharpeStrategy,
     XSVolManagedStrategy.name:      XSVolManagedStrategy,
+    XSTrendMomentumStrategy.name:   XSTrendMomentumStrategy,
 }
 
 
