@@ -129,7 +129,9 @@ when the symbol is already held and a SELL/CLOSE when it is not (never opens a s
 **Strategy evidence.** `research/README.md` documents how `dip_buy` was found and
 validated, the honest size of its edge, and why a dozen older strategies were retired.
 `research/competition/README.md` does it for a US momentum strategy and lists the traps (universe
-hindsight inflated results ~25 pts/yr; start-date luck; survivorship). Review any new strategy the same way (many windows/stocks, a final exam on untouched
+hindsight inflated results ~25 pts/yr; start-date luck; survivorship). It also records a human-style
+swing-trading idea (leader pullbacks, ATR stops, 2R partials) that was built as a simulator and **rejected**
+(no edge over random entries, below SPY in both eras) — so it is not in the app. Review any new strategy the same way (many windows/stocks, a final exam on untouched
 data) before trusting a backtest — in-sample optimisation on one stock is mostly noise.
 
 ## Data & persistence
