@@ -312,6 +312,7 @@ export function StockHover({ symbol, children, className = '' }) {
   const [pos, setPos] = useState({ left: 0, top: 0, above: false })
   const triggerRef = useRef(null)
   const timers = useRef({})
+  const overCard = useRef(false)
   const { card, error, loading } = useStockCard(open ? symbol : null)
 
   const show = useCallback(() => {
@@ -328,7 +329,8 @@ export function StockHover({ symbol, children, className = '' }) {
   }, [])
   const hide = useCallback(() => {
     clearTimeout(timers.current.show)
-    timers.current.hide = setTimeout(() => setOpen(false), 160)
+    // Never close while the pointer is on the card (a blur from clicking inside it must not hide it).
+    timers.current.hide = setTimeout(() => { if (!overCard.current) setOpen(false) }, 160)
   }, [])
   useEffect(() => () => { clearTimeout(timers.current.show); clearTimeout(timers.current.hide) }, [])
 
@@ -339,7 +341,15 @@ export function StockHover({ symbol, children, className = '' }) {
       </span>
       {open && createPortal(
         <div
-          onMouseEnter={() => clearTimeout(timers.current.hide)} onMouseLeave={hide}
+          onMouseEnter={() => { overCard.current = true; clearTimeout(timers.current.hide) }}
+          onMouseLeave={() => { overCard.current = false; hide() }}
+          onMouseOver={() => clearTimeout(timers.current.hide)}
+          // A portal's events still bubble through the React tree to the table row / link that
+          // wraps the ticker, so a click on a tab used to trigger the row (navigate, select, blur).
+          onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}
+          onFocus={(e) => { e.stopPropagation(); clearTimeout(timers.current.hide) }} onBlur={(e) => e.stopPropagation()}
+          onDragStart={(e) => { e.preventDefault(); e.stopPropagation() }}
           style={{ position: 'fixed', left: pos.left, top: pos.top, width: 440, maxHeight: '80vh', overflowY: 'auto', zIndex: 60,
             transform: pos.above ? 'translateY(-100%)' : undefined }}
           className="card-surface p-4 shadow-2xl border border-white/[0.12] bg-surf-2"
