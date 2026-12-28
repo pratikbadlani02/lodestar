@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     # blocked (Finnhub's price-target endpoint is premium). Free key at financialmodelingprep.com.
     fmp_api_key: str = ""
 
+    # SEC EDGAR (no key needed) supplies company financials where Yahoo is blocked. The SEC asks
+    # automated clients to identify themselves; set this to "YourApp you@example.com" if requests
+    # start getting 403s. Never put a secret here — it is sent as a header.
+    sec_user_agent: str = "Lodestar-research/1.0"
+
     # ── Risk Management (HARD GUARDRAILS) ──────────────────────
     # These apply to BOTH paper and live trading.
     max_drawdown_pct: float = Field(default=5.0, ge=0.1, le=50.0)

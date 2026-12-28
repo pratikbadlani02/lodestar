@@ -41,7 +41,7 @@ def consensus(analyst: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _trim(text: str | None, limit: int = 420) -> str | None:
+def _trim(text: str | None, limit: int = 900) -> str | None:
     if not text:
         return None
     text = " ".join(text.split())
@@ -49,6 +49,21 @@ def _trim(text: str | None, limit: int = 420) -> str | None:
         return text
     cut = text[:limit].rsplit(". ", 1)[0]
     return (cut if len(cut) > limit * 0.5 else text[:limit].rsplit(" ", 1)[0]) + ("." if cut != text[:limit] else "…")
+
+
+def _div_yield(profile: dict[str, Any]) -> float | None:
+    v = svc._num(profile.get("dividendYield"))
+    if v is None:
+        return None
+    return v * 100 if profile.get("data_source") == "Finnhub" else v
+
+
+def _ceo(officers: Any) -> str | None:
+    for o in officers or []:
+        title = str(o.get("title") or "").lower()
+        if "chief executive" in title or title.startswith("ceo") or " ceo" in title:
+            return " ".join(str(o.get("name") or "").split()) or None
+    return None
 
 
 async def get_card(symbol: str) -> dict[str, Any]:
@@ -73,6 +88,31 @@ async def get_card(symbol: str) -> dict[str, Any]:
         "website": profile.get("website"),
         "country": profile.get("country"),
         "employees": profile.get("fullTimeEmployees"),
+        "brief": {
+            "ceo": _ceo(profile.get("companyOfficers")),
+            "headquarters": ", ".join(str(x) for x in (profile.get("city"), profile.get("state"), profile.get("country")) if x) or None,
+            "exchange": profile.get("exchange"),
+            "employees": profile.get("fullTimeEmployees"),
+            "website": profile.get("website"),
+        },
+        "stats": {
+            "open": svc._num(profile.get("regularMarketOpen")),
+            "high": svc._num(profile.get("regularMarketDayHigh")),
+            "low": svc._num(profile.get("regularMarketDayLow")),
+            "prev_close": svc._num(profile.get("regularMarketPreviousClose")),
+            "volume": svc._num(profile.get("regularMarketVolume")),
+            "avg_volume": svc._num(profile.get("averageVolume")),
+            "shares": svc._num(profile.get("sharesOutstanding")),
+            "float": svc._num(profile.get("floatShares")),
+            "eps": svc._num(profile.get("trailingEps")),
+            "price_to_book": svc._num(profile.get("priceToBook")),
+            "peg": svc._num(profile.get("pegRatio")),
+            "gross_margin": metrics["gross_margin"],
+            "net_margin": svc._num(profile.get("profitMargins")),
+            "roe": svc._num(profile.get("returnOnEquity")),
+            "debt_to_equity": svc._num(profile.get("debtToEquity")),
+            "eps_growth": metrics["eps_growth"],
+        },
         "price": price,
         "change_1d": p.get("change_1d"),
         "change_1m": p.get("change_1m"),
@@ -85,7 +125,8 @@ async def get_card(symbol: str) -> dict[str, Any]:
         "beta": svc._num(profile.get("beta")),
         "high_52w": svc._num(profile.get("fiftyTwoWeekHigh")),
         "low_52w": svc._num(profile.get("fiftyTwoWeekLow")),
-        "dividend_yield": svc._num(profile.get("dividendYield")),
+        # Yahoo reports yield in percent (0.31 = 0.31%), the Finnhub fallback as a fraction; return percent.
+        "dividend_yield": _div_yield(profile),
         "analyst": {
             **(consensus(analyst) or {}),
             "target_mean": target, "target_high": analyst.get("target_high"), "target_low": analyst.get("target_low"),

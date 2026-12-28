@@ -20,7 +20,8 @@ from app.core.models import Sector, Subsector, SubsectorSymbol
 from app.core.security import get_current_user, require_admin
 from app.services import subsectors as svc
 from app.services.audit import audit
-from app.services import stock_card
+from app.services import fundamentals as fund
+from app.services import sec_financials, stock_card
 from app.services.classify import classify
 from app.services.subsector_taxonomy import SYMBOL_NAMES, default_symbols
 
@@ -137,6 +138,28 @@ async def stock(
     if not (card["name"] or card["price"] or card["sector"]):
         raise HTTPException(status_code=404, detail=f"No data found for {sym}")
     return {**card, "memberships": await _memberships(db, sym), "suggestion": suggestion}
+
+
+@router.get("/stock/{symbol}/financials")
+async def stock_financials(
+    symbol: str,
+    _user: str = Depends(get_current_user),
+) -> dict:
+    """Income statement, balance sheet and cash-flow figures (latest quarters and years, TTM).
+
+    SEC EDGAR first (works on Render), Yahoo statements as the fallback for foreign filers."""
+    sym = symbol.strip().upper()
+    if not _TICKER.match(sym) or detect_market(sym) != Market.US:
+        raise HTTPException(status_code=400, detail=f"'{symbol}' is not a valid US ticker")
+    data = await sec_financials.get_financials(sym)
+    if not data:
+        return {"symbol": sym, "available": False}
+    if not data.get("currency"):
+        try:
+            data["currency"] = (await fund.get_profile(sym, full=False)).get("financialCurrency")
+        except Exception:  # noqa: BLE001
+            pass
+    return {"symbol": sym, "available": True, **data}
 
 
 @router.post("/stocks", status_code=201)

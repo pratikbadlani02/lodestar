@@ -1,5 +1,6 @@
-// Company snapshot: what the business is, key numbers, the analyst call and which subsectors
-// it is in. Used as a hover card on tickers and as the body of the stock-lookup panel.
+// Company snapshot in three tabs — Brief (what the company does + key stats), Financials
+// (income statement, balance sheet, cash flow) and Analysts. Used as a hover card on tickers and
+// as the body of the stock-lookup panel.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Loader2 } from 'lucide-react'
@@ -10,35 +11,47 @@ import { fmtBig, fmtSignedPct, signClass } from './ui/format'
 
 const pendingLoads = new Map()
 
-/** Load a card (cached for the user's cache time, at most 6 h — analyst views change). */
-export function loadStockCard(symbol) {
-  const key = `card:${symbol}`
-  const hit = cacheGet(key, Math.min(getTtl(), 21600))
+function cachedLoad(key, ttl, fetcher) {
+  const hit = cacheGet(key, ttl)
   if (hit) return Promise.resolve(hit.data)
-  if (!pendingLoads.has(symbol)) {
-    pendingLoads.set(symbol, api.getStockCard(symbol)
+  if (!pendingLoads.has(key)) {
+    pendingLoads.set(key, fetcher()
       .then((d) => { cacheSet(key, d); return d })
-      .finally(() => { pendingLoads.delete(symbol) }))
+      .finally(() => { pendingLoads.delete(key) }))
   }
-  return pendingLoads.get(symbol)
+  return pendingLoads.get(key)
 }
 
-export function useStockCard(symbol) {
-  const [state, setState] = useState({ card: null, error: null, loading: !!symbol })
+/** Brief + stats + analyst card (cached for the user's cache time, at most 6 h). */
+export const loadStockCard = (symbol) =>
+  cachedLoad(`card:${symbol}`, Math.min(getTtl(), 21600), () => api.getStockCard(symbol))
+
+function useLoaded(loader, symbol) {
+  const [state, setState] = useState({ data: null, error: null, loading: !!symbol })
   useEffect(() => {
-    if (!symbol) { setState({ card: null, error: null, loading: false }); return undefined }
+    if (!symbol) { setState({ data: null, error: null, loading: false }); return undefined }
     let live = true
-    setState({ card: null, error: null, loading: true })
-    loadStockCard(symbol)
-      .then((card) => { if (live) setState({ card, error: null, loading: false }) })
-      .catch((e) => { if (live) setState({ card: null, error: e.message, loading: false }) })
+    setState({ data: null, error: null, loading: true })
+    loader(symbol)
+      .then((data) => { if (live) setState({ data, error: null, loading: false }) })
+      .catch((e) => { if (live) setState({ data: null, error: e.message, loading: false }) })
     return () => { live = false }
   }, [symbol])
   return state
 }
 
+export function useStockCard(symbol) {
+  const { data, error, loading } = useLoaded(loadStockCard, symbol)
+  return { card: data, error, loading }
+}
+
+const loadFinancials = (symbol) =>
+  cachedLoad(`fin:${symbol}`, Math.min(getTtl(), 86400), () => api.getStockFinancials(symbol))
+
 const x1 = (v) => (v == null ? '—' : `${Number(v).toFixed(1)}x`)
 const money = (v) => (v == null ? '—' : `$${Number(v).toFixed(2)}`)
+const pct1 = (v) => (v == null ? '—' : `${(Number(v) * 100).toFixed(1)}%`)
+const num = (v) => (v == null ? '—' : fmtBig(v).replace(/\.00$/, ''))
 
 const CALL_STYLE = {
   'Strong buy': 'bg-up/15 text-up ring-up/40',
@@ -100,8 +113,150 @@ export function AnalystView({ a }) {
   )
 }
 
-export function StockCardBody({ card, compact = false }) {
-  const clamp = { display: '-webkit-box', WebkitLineClamp: compact ? 4 : 8, WebkitBoxOrient: 'vertical', overflow: 'hidden' }
+// ── Brief ────────────────────────────────────────────────────────
+function Brief({ card, compact }) {
+  const clamp = compact ? { display: '-webkit-box', WebkitLineClamp: 5, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : undefined
+  const b = card.brief || {}, s = card.stats || {}
+  const facts = [
+    ['Industry', card.industry], ['Sector', card.sector], ['HQ', b.headquarters],
+    ['CEO', b.ceo], ['Employees', b.employees ? Number(b.employees).toLocaleString() : null], ['Exchange', b.exchange],
+  ].filter(([, v]) => v)
+  const stats = [
+    ['Mkt cap', fmtBig(card.market_cap)], ['P/E (TTM)', x1(card.pe)], ['Fwd P/E', x1(card.fwd_pe)],
+    ['EPS (TTM)', money(s.eps)], ['Dividend yield', card.dividend_yield != null ? `${Number(card.dividend_yield).toFixed(2)}%` : '—'], ['Beta', card.beta != null ? card.beta.toFixed(2) : '—'],
+    ['52w range', card.low_52w != null && card.high_52w != null ? `${card.low_52w.toFixed(0)}–${card.high_52w.toFixed(0)}` : '—'],
+    ['Day range', s.low != null && s.high != null ? `${s.low.toFixed(2)}–${s.high.toFixed(2)}` : '—'],
+    ['Prev close', money(s.prev_close)],
+    ...(compact ? [] : [
+      ['Open', money(s.open)], ['Volume', num(s.volume)], ['Avg volume', num(s.avg_volume)],
+      ['Shares out', num(s.shares)], ['Float', num(s.float)], ['P/B', x1(s.price_to_book)],
+      ['Gross margin', pct1(s.gross_margin)], ['Net margin', pct1(s.net_margin)], ['ROE', pct1(s.roe)],
+    ]),
+  ]
+  return (
+    <div className="space-y-3">
+      {card.summary
+        ? <p className="text-xs text-ink-3 leading-relaxed" style={clamp}>{card.summary}</p>
+        : <p className="text-xs text-ink-4">No company description is available from the current data source.</p>}
+      {facts.length > 0 && (
+        <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+          {facts.map(([k, v]) => (
+            <div key={k} className="flex gap-2 text-2xs min-w-0">
+              <span className="text-ink-4 w-14 shrink-0">{k}</span><span className="text-ink-2 truncate" title={String(v)}>{v}</span>
+            </div>
+          ))}
+          {b.website && (
+            <div className="flex gap-2 text-2xs min-w-0">
+              <span className="text-ink-4 w-14 shrink-0">Website</span>
+              <a href={b.website} target="_blank" rel="noreferrer" className="text-accent truncate hover:underline">{b.website.replace(/^https?:\/\/(www\.)?/, '')}</a>
+            </div>
+          )}
+        </div>
+      )}
+      <div className="grid grid-cols-3 gap-x-3 gap-y-2">
+        {stats.map(([k, v]) => <Stat key={k} label={k}>{v}</Stat>)}
+      </div>
+    </div>
+  )
+}
+
+// ── Financials ───────────────────────────────────────────────────
+const ROWS = [
+  { title: 'Income statement', rows: [
+    ['revenue', 'Revenue', 'money'], ['revenue_yoy', '  growth YoY', 'pct'], ['gross_profit', 'Gross profit', 'money'],
+    ['operating_income', 'Operating income', 'money'], ['net_income', 'Net income', 'money'],
+    ['net_income_yoy', '  growth YoY', 'pct'], ['eps', 'EPS (diluted)', 'eps'],
+  ] },
+  { title: 'Balance sheet', rows: [
+    ['cash', 'Cash', 'money'], ['assets', 'Total assets', 'money'], ['liabilities', 'Total liabilities', 'money'],
+    ['debt', 'Long-term debt', 'money'], ['equity', "Shareholders' equity", 'money'],
+  ] },
+  { title: 'Cash flow', rows: [
+    ['op_cf', 'Operating cash flow', 'money'], ['capex', 'Capital spending', 'money'], ['fcf', 'Free cash flow', 'money'],
+  ] },
+]
+
+function periodLabel(end, annual) {
+  const d = new Date(`${end}T00:00:00`)
+  const m = d.toLocaleString('en-US', { month: 'short' })
+  return annual ? `FY ${m} ${String(d.getFullYear()).slice(2)}` : `${m} ’${String(d.getFullYear()).slice(2)}`
+}
+
+function Financials({ symbol, compact }) {
+  const { data, error, loading } = useLoaded(loadFinancials, symbol)
+  const [view, setView] = useState('quarterly')
+  if (loading) return <div className="flex items-center gap-2 text-xs text-ink-3 py-6 justify-center"><Loader2 size={14} className="animate-spin text-accent" /> Loading financials…</div>
+  if (error) return <div className="text-xs text-ink-3 py-3">Financials unavailable: {error}</div>
+  if (!data?.available) {
+    return <div className="text-xs text-ink-4 py-3">No financial statements found for {symbol} (it may be a foreign filer, a fund, or the data source is unavailable).</div>
+  }
+  const periods = (data[view] || []).slice(0, compact ? 4 : view === 'annual' ? 4 : 5)
+  const fmt = (v, kind) => (v == null ? '—' : kind === 'pct' ? fmtSignedPct(v, 0) : kind === 'eps' ? Number(v).toFixed(2) : fmtBig(v).replace(/\.00$/, ''))
+  const ttm = data.ttm
+  const cur = data.currency && data.currency !== 'USD' ? data.currency : null
+  return (
+    <div className="space-y-2.5">
+      {ttm && (
+        <div className="grid grid-cols-4 gap-2">
+          <Stat label="Revenue TTM">{num(ttm.revenue)}</Stat>
+          <Stat label="Net inc. TTM">{num(ttm.net_income)}</Stat>
+          <Stat label="EBITDA TTM">{num(ttm.ebitda)}</Stat>
+          <Stat label="FCF TTM">{num(ttm.fcf)}</Stat>
+        </div>
+      )}
+      <div className="flex items-center justify-between">
+        <div className="inline-flex rounded-md overflow-hidden border border-white/[0.08] text-2xs">
+          {['quarterly', 'annual'].map((v) => (
+            <button key={v} onClick={() => setView(v)}
+              className={`px-2.5 py-1 capitalize transition ${view === v ? 'bg-accent/20 text-accent' : 'text-ink-3 hover:text-ink-1'}`}>{v}</button>
+          ))}
+        </div>
+        <span className="text-2xs text-ink-5">{cur ? `Amounts in ${cur} · ` : ''}{data.source}</span>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-2xs">
+          <thead>
+            <tr className="text-ink-4">
+              <th className="text-left font-normal pb-1" />
+              {periods.map((p) => <th key={p.end} className="text-right font-normal pb-1 pl-2 whitespace-nowrap">{periodLabel(p.end, view === 'annual')}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {ROWS.map((sec) => (
+              <FinSection key={sec.title} sec={sec} periods={periods} fmt={fmt} />
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+function FinSection({ sec, periods, fmt }) {
+  return (
+    <>
+      <tr><td colSpan={periods.length + 1} className="pt-2 pb-0.5 text-ink-4 uppercase tracking-wider font-semibold">{sec.title}</td></tr>
+      {sec.rows.map(([key, label, kind]) => (
+        periods.some((p) => p[key] != null) && (
+          <tr key={key} className="border-t border-white/[0.04]">
+            <td className={`py-0.5 whitespace-pre ${kind === 'pct' ? 'text-ink-4' : 'text-ink-2'}`}>{label.trimEnd()}</td>
+            {periods.map((p) => (
+              <td key={p.end} className={`py-0.5 pl-2 text-right font-mono tabular whitespace-nowrap ${kind === 'pct' ? signClass(p[key]) : 'text-ink-1'}`}>
+                {fmt(p[key], kind)}
+              </td>
+            ))}
+          </tr>
+        )
+      ))}
+    </>
+  )
+}
+
+// ── Card ─────────────────────────────────────────────────────────
+const TABS = [['brief', 'Brief'], ['financials', 'Financials'], ['analysts', 'Analysts']]
+
+export function StockCardBody({ card, compact = false, defaultTab = 'brief' }) {
+  const [tab, setTab] = useState(defaultTab)
   return (
     <div className="space-y-3">
       <div className="flex items-start justify-between gap-3">
@@ -116,30 +271,29 @@ export function StockCardBody({ card, compact = false }) {
         <div className="text-right shrink-0">
           <div className="font-mono tabular text-sm font-semibold text-ink-1">{money(card.price)}</div>
           <div className={`font-mono tabular text-xs ${signClass(card.change_1d)}`}>{fmtSignedPct(card.change_1d)}</div>
+          <div className="text-2xs text-ink-4 font-mono tabular">
+            1M <span className={signClass(card.change_1m)}>{fmtSignedPct(card.change_1m, 0)}</span>
+            {' · '}YTD <span className={signClass(card.change_ytd)}>{fmtSignedPct(card.change_ytd, 0)}</span>
+          </div>
         </div>
       </div>
 
-      {card.summary && <p className="text-xs text-ink-3 leading-relaxed" style={clamp}>{card.summary}</p>}
-
-      <div className="grid grid-cols-3 gap-x-3 gap-y-2">
-        <Stat label="Mkt cap">{fmtBig(card.market_cap)}</Stat>
-        <Stat label="P/E">{x1(card.pe)}</Stat>
-        <Stat label="Fwd P/E">{x1(card.fwd_pe)}</Stat>
-        <Stat label="52w range">{card.low_52w != null && card.high_52w != null ? `${card.low_52w.toFixed(0)}–${card.high_52w.toFixed(0)}` : '—'}</Stat>
-        <Stat label="1M / YTD">
-          <span className={signClass(card.change_1m)}>{fmtSignedPct(card.change_1m, 0)}</span>
-          {' / '}<span className={signClass(card.change_ytd)}>{fmtSignedPct(card.change_ytd, 0)}</span>
-        </Stat>
-        <Stat label="Beta">{card.beta != null ? card.beta.toFixed(2) : '—'}</Stat>
+      <div className="flex gap-4 border-b border-white/[0.08]">
+        {TABS.map(([k, label]) => (
+          <button key={k} onClick={() => setTab(k)}
+            className={`relative pb-1.5 text-xs transition ${tab === k ? 'text-ink-1 font-semibold' : 'text-ink-4 hover:text-ink-2'}`}>
+            {label}
+            {tab === k && <span className="absolute inset-x-0 -bottom-px h-0.5 bg-accent rounded-full" />}
+          </button>
+        ))}
       </div>
 
-      <div>
-        <div className="text-2xs uppercase tracking-wider text-ink-4 mb-1">Analyst view</div>
-        <AnalystView a={card.analyst} />
-      </div>
+      {tab === 'brief' && <Brief card={card} compact={compact} />}
+      {tab === 'financials' && <Financials symbol={card.symbol} compact={compact} />}
+      {tab === 'analysts' && <AnalystView a={card.analyst} />}
 
       {card.memberships?.length > 0 && (
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap gap-1 pt-1">
           {card.memberships.map((m) => <Pill key={m.slug} variant="neutral">{m.name}</Pill>)}
         </div>
       )}
@@ -160,9 +314,9 @@ export function StockHover({ symbol, children, className = '' }) {
     timers.current.show = setTimeout(() => {
       const r = triggerRef.current?.getBoundingClientRect()
       if (!r) return
-      const W = 360, margin = 8
+      const W = 440, margin = 8
       const left = Math.min(Math.max(margin, r.left), window.innerWidth - W - margin)
-      const above = r.bottom + 330 > window.innerHeight && r.top > 340
+      const above = r.bottom + 440 > window.innerHeight && r.top > 450
       setPos({ left, top: above ? r.top - 6 : r.bottom + 6, above })
       setOpen(true)
     }, 350)
@@ -181,7 +335,7 @@ export function StockHover({ symbol, children, className = '' }) {
       {open && createPortal(
         <div
           onMouseEnter={() => clearTimeout(timers.current.hide)} onMouseLeave={hide}
-          style={{ position: 'fixed', left: pos.left, top: pos.top, width: 360, zIndex: 60,
+          style={{ position: 'fixed', left: pos.left, top: pos.top, width: 440, maxHeight: '80vh', overflowY: 'auto', zIndex: 60,
             transform: pos.above ? 'translateY(-100%)' : undefined }}
           className="card-surface p-4 shadow-2xl border border-white/[0.12] bg-surf-2"
           role="tooltip"

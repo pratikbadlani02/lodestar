@@ -192,7 +192,13 @@ data (it never guesses). `POST /api/subsectors/stocks` (admin) adds stocks and, 
 correct subsector even if the user was viewing another; unplaceable ones come back in `needs_choice`.
 `GET /api/subsectors/stock/{symbol}` returns the company card (profile, analyst consensus/targets, stats, current
 subsectors, suggestion) that powers the hover card (`components/StockCard.jsx`, also on Watchlists) and the
-"Search a stock" panel. Check rules with `python scripts/check_classify.py` (offline).
+"Search a stock" panel. The card has Brief / Financials / Analysts tabs. Financials
+(`GET /api/subsectors/stock/{symbol}/financials`, `services/sec_financials.py`) come from SEC EDGAR's free XBRL
+company-facts API — no key, works on Render — with Yahoo statements as the fallback for foreign filers (blank on
+Render). EDGAR reports cumulative figures, so quarters are derived by differencing (Q4 = year − 9 months); the
+ticker→CIK map is the bundled `app/data/sec_ciks.json` (refresh it from sec.gov/files/company_tickers.json).
+Set `SEC_USER_AGENT` ("AppName you@example.com") if EDGAR ever returns 403. Offline checks:
+`python scripts/check_classify.py`, `python scripts/check_sec_financials.py`.
 
 Taxonomy changes: `subsector_taxonomy.py` is versioned (`VERSIONS` = migration numbers): each subsector has
 `since` (the version that created it) and `adds[version]` (names added later), and `seed_symbols(sub, upto)`

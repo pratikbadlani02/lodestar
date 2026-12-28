@@ -133,6 +133,7 @@ export const api = {
   },
   getSubsectorEarnings: (slug) => request('GET', `/subsectors/${slug}/earnings`),
   getStockCard: (symbol) => request('GET', `/subsectors/stock/${encodeURIComponent(symbol)}`),
+  getStockFinancials: (symbol) => request('GET', `/subsectors/stock/${encodeURIComponent(symbol)}/financials`),
   placeStocks: (body) => request('POST', '/subsectors/stocks', body),
   addSubsectorSymbols: (slug, symbols) => request('POST', `/subsectors/${slug}/symbols`, { symbols }),
   removeSubsectorSymbol: (slug, symbol) => request('DELETE', `/subsectors/${slug}/symbols/${encodeURIComponent(symbol)}`),
