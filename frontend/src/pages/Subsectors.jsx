@@ -303,6 +303,11 @@ export default function Subsectors() {
             className="font-mono font-semibold text-ink-1 hover:text-accent transition">{r.symbol}</button>
           <span className="text-2xs text-ink-4 truncate max-w-[150px]">{r.name}</span>
           {!r.is_default && <Pill variant="info">added</Pill>}
+          {r.reporting_currency && (
+            <span title={`Reports in ${r.reporting_currency}. Market cap, P/S and EV/EBITDA are hidden when the data source can't give them in USD.`}>
+              <Pill variant="warn">{r.reporting_currency}</Pill>
+            </span>
+          )}
         </div>
       ) },
     { key: 'price', label: 'Price', align: 'right', mono: true, sortable: true,

@@ -320,10 +320,11 @@ SYMBOL_NAMES: dict[str, str] = {
 }
 
 
-# Default constituents that file their financials in a non-USD currency. Quote
-# currency is USD for these ADRs, but providers can mix currencies (a TWD market
-# cap, or USD market cap / TWD revenue), so currency-dependent figures are not
-# trusted for them (see subsectors._reduce_profile).
-NON_USD_REPORTERS: frozenset[str] = frozenset({
-    "TSM", "ASML", "INFY", "ERIC", "NOK", "BABA", "PDD", "JD", "NVO", "TM", "SPOT",
-})
+# Default constituents that file their financials in a non-USD currency (checked
+# against Yahoo's financialCurrency). Quote currency is USD for these ADRs, but
+# providers can mix currencies (a TWD market cap, or USD market cap / TWD revenue),
+# so currency-dependent figures are not trusted for them (see subsectors._reduce_profile).
+NON_USD_REPORTERS: dict[str, str] = {
+    "TSM": "TWD", "ASML": "EUR", "NOK": "EUR", "SPOT": "EUR", "ERIC": "SEK",
+    "NVO": "DKK", "TM": "JPY", "BABA": "CNY", "PDD": "CNY", "JD": "CNY",
+}

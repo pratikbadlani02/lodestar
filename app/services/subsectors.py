@@ -150,7 +150,8 @@ def _reduce_profile(sym: str, p: dict[str, Any]) -> dict[str, Any]:
     """
     source = p.get("data_source")
     fin_ccy = p.get("financialCurrency")
-    non_usd = sym in NON_USD_REPORTERS or bool(fin_ccy and fin_ccy != "USD")
+    reporting_ccy = fin_ccy if fin_ccy and fin_ccy != "USD" else NON_USD_REPORTERS.get(sym)
+    non_usd = reporting_ccy is not None
     ev, ebitda = _num(p.get("enterpriseValue")), _num(p.get("ebitda"))
     pe, fwd_pe, ps = _num(p.get("trailingPE")), _num(p.get("forwardPE")), _num(p.get("priceToSalesTrailing12Months"))
     cap = _num(p.get("marketCap"))
@@ -172,6 +173,7 @@ def _reduce_profile(sym: str, p: dict[str, Any]) -> dict[str, Any]:
         "gross_margin": _num(p.get("grossMargins")),
         "op_margin": _num(p.get("operatingMargins")),
         "source": source,
+        "reporting_currency": reporting_ccy,   # None = reports in USD
     }
 
 
@@ -191,7 +193,7 @@ async def _load_metrics(sym: str) -> dict[str, Any] | None:
     has_data = metrics["market_cap"] is not None or metrics["pe"] is not None
     try:
         r = await get_redis()
-        await r.set(f"sub:metrics:v2:{sym}", json.dumps(metrics),
+        await r.set(f"sub:metrics:v3:{sym}", json.dumps(metrics),
                     ex=TTL_METRICS if has_data else TTL_METRICS_EMPTY)
     except Exception as e:  # noqa: BLE001
         logger.warning("subsector_metrics_cache_write_failed", error=str(e))
@@ -218,7 +220,7 @@ async def get_metrics(
     todo: list[str] = []
     try:
         r = await get_redis()
-        cached = await r.mget([f"sub:metrics:v2:{s}" for s in syms]) if syms else []
+        cached = await r.mget([f"sub:metrics:v3:{s}" for s in syms]) if syms else []
         for s, raw in zip(syms, cached):
             if raw:
                 result[s] = json.loads(raw)
@@ -254,6 +256,7 @@ def build_rows(symbols: list[str], perf: dict[str, dict], metrics: dict[str, dic
             "price": p.get("price"),
             **{f"change_{k}": p.get(f"change_{k}") for k in PERIODS},
             "market_cap": m.get("market_cap"),
+            "reporting_currency": m.get("reporting_currency"),
             **{k: m.get(k) for k in METRIC_KEYS},
         })
     return rows
