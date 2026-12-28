@@ -9,7 +9,7 @@
 // "explain this" chips on the real Fundamentals / Analysis / News pages.
 // Keep `id`s stable so those in-context links don't break.
 // ─────────────────────────────────────────────────────────────────────────
-import { Layers, MessageSquare, Building2, LineChart, Newspaper, ShieldAlert } from 'lucide-react'
+import { Layers, MessageSquare, Building2, LineChart, Newspaper, ShieldAlert, Gauge, Target } from 'lucide-react'
 
 export const CATEGORIES = [
   { id: 'indices',      label: 'Indices & the market', icon: Layers,
@@ -30,6 +30,12 @@ export const CATEGORIES = [
   { id: 'risk',         label: 'Risk & performance', icon: ShieldAlert,
     blurb: 'The numbers that tell you how bumpy the ride was — not just the destination.',
     live: { to: '/analysis', label: 'Open analysis' } },
+  { id: 'options',      label: 'Options & leverage', icon: Gauge,
+    blurb: 'Contracts, Greeks and borrowed exposure — powerful, and unforgiving.',
+    live: { to: '/options', label: 'Open options' } },
+  { id: 'strategy',     label: 'Designing strategies', icon: Target,
+    blurb: 'The words you need to turn an idea into a rule you can test.',
+    live: { to: '/strategies', label: 'Open strategies' } },
 ]
 
 export const TERMS = [
@@ -167,6 +173,43 @@ export const TERMS = [
   { id: 'signalnoise', cat: 'news', term: 'Signal vs noise',
     short: 'A few headlines truly matter; most are background chatter.',
     why: 'Reacting to every headline is how beginners overtrade and lose. The skill is ignoring the noise and acting only on what really changes the story.' },
+
+  // ── Options & leverage ──────────────────────────────────────────────────
+  { id: 'delta', cat: 'options', term: 'Delta',
+    short: 'How much an option’s price moves for a $1 move in the stock.',
+    why: 'A 0.40 Delta call gains about $0.40 per share. It also roughly hints at the odds of finishing in the money, and tells you how many shares’ worth of exposure you hold.' },
+  { id: 'greeks', cat: 'options', term: 'The Greeks',
+    short: 'Numbers measuring how sensitive an option is to price, time and volatility.',
+    why: 'Option prices depend on more than the stock’s direction. The Greeks show which lever is moving your position.' },
+  { id: 'indexoption', cat: 'options', term: 'Index option',
+    short: 'An option on an index (like the S&P 500) that settles in cash, usually only at expiry.',
+    why: 'No shares change hands. Tax and assignment rules can differ from ETF options, so check the specs and ask a tax professional.' },
+  { id: 'diagonal', cat: 'options', term: 'Diagonal spread',
+    short: 'Two options that differ in both strike price and expiry date.',
+    why: 'Selling the near-dated leg can offset the cost of the long leg, but it is a multi-leg strategy with real risk.' },
+  { id: 'perp', cat: 'options', term: 'Perpetual future',
+    short: 'A leveraged contract on an asset (often crypto) that never expires.',
+    why: 'You can stay in as long as collateral covers losses, but funding payments and liquidation make it high-risk.' },
+  { id: 'funding', cat: 'options', term: 'Funding payment',
+    short: 'Periodic cash passed between long and short perp holders to keep price near spot.',
+    why: 'It is not a broker fee, but it adds a cost (or income) for holding. Estimate: position value × funding rate.' },
+  { id: 'liquidation', cat: 'options', term: 'Liquidation',
+    short: 'Forced closing of a leveraged position when losses eat the collateral.',
+    why: 'In fast or gapping markets it can happen before you react. Higher leverage means a closer liquidation price.' },
+
+  // ── Designing strategies ────────────────────────────────────────────────
+  { id: 'rsi', cat: 'strategy', term: 'RSI',
+    short: 'A 0–100 gauge of how fast and how far price has moved (14 periods is typical).',
+    why: 'Above ~70 is often called overbought, below ~30 oversold, but the right levels vary by asset, so test them.' },
+  { id: 'divergence', cat: 'strategy', term: 'Divergence',
+    short: 'When price and an indicator like RSI point in different directions.',
+    why: 'A lower low in price with a higher low in RSI (bullish) hints downside momentum is fading. A clue, not a signal on its own.' },
+  { id: 'footprint', cat: 'strategy', term: 'Footprint chart',
+    short: 'A candle that shows buy and sell volume at each price inside it.',
+    why: 'Net buying minus selling (delta) shows who was more aggressive. Confirm with other indicators.' },
+  { id: 'overfitting', cat: 'strategy', term: 'Overfitting',
+    short: 'Tuning a rule until it fits the past perfectly — and fails in the future.',
+    why: 'Test across many symbols and market conditions, then paper trade before risking money.' },
 ]
 
 export function termsByCategory(catId) {
