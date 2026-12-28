@@ -309,10 +309,11 @@ export function StockCardBody({ card, compact = false, defaultTab = 'brief' }) {
 /** Wrap a ticker (or any element): hovering it shows the company card after a short delay. */
 export function StockHover({ symbol, children, className = '' }) {
   const [open, setOpen] = useState(false)
-  const [pos, setPos] = useState({ left: 0, top: 0, above: false })
+  const [pos, setPos] = useState({ left: 0, top: 0, height: null, maxHeight: 520 })
   const triggerRef = useRef(null)
   const timers = useRef({})
   const overCard = useRef(false)
+  const graceUntil = useRef(0)   // after a click inside the card, ignore layout-shift mouseleaves briefly
   const { card, error, loading } = useStockCard(open ? symbol : null)
 
   const show = useCallback(() => {
@@ -322,15 +323,30 @@ export function StockHover({ symbol, children, className = '' }) {
       if (!r) return
       const W = 440, margin = 8
       const left = Math.min(Math.max(margin, r.left), window.innerWidth - W - margin)
-      const above = r.bottom + 440 > window.innerHeight && r.top > 450
-      setPos({ left, top: above ? r.top - 6 : r.bottom + 6, above })
+      const vh = window.innerHeight
+      const below = vh - r.bottom - 6 - margin, over = r.top - 6 - margin
+      if (below >= 440 || below >= over) {
+        // Below the trigger: the top edge is fixed, so tabs stay under the pointer when the content changes size.
+        setPos({ left, top: r.bottom + 6, height: null, maxHeight: Math.max(220, Math.min(vh * 0.8, below)) })
+      } else {
+        // Above the trigger: the card's top edge would move whenever a tab changes its height (the pointer
+        // then ends up outside the card and it closed). Give it one fixed height instead; content scrolls.
+        const h = Math.max(220, Math.min(480, over))
+        setPos({ left, top: r.top - 6 - h, height: h, maxHeight: h })
+      }
       setOpen(true)
     }, 350)
   }, [])
   const hide = useCallback(() => {
     clearTimeout(timers.current.show)
     // Never close while the pointer is on the card (a blur from clicking inside it must not hide it).
-    timers.current.hide = setTimeout(() => { if (!overCard.current) setOpen(false) }, 160)
+    const check = () => {
+      if (overCard.current) return
+      const wait = graceUntil.current - Date.now()
+      if (wait > 0) { timers.current.hide = setTimeout(check, wait + 20); return }
+      setOpen(false)
+    }
+    timers.current.hide = setTimeout(check, 160)
   }, [])
   useEffect(() => () => { clearTimeout(timers.current.show); clearTimeout(timers.current.hide) }, [])
 
@@ -346,12 +362,12 @@ export function StockHover({ symbol, children, className = '' }) {
           onMouseOver={() => clearTimeout(timers.current.hide)}
           // A portal's events still bubble through the React tree to the table row / link that
           // wraps the ticker, so a click on a tab used to trigger the row (navigate, select, blur).
-          onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); graceUntil.current = Date.now() + 700 }} onMouseDown={(e) => e.stopPropagation()}
           onDoubleClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}
           onFocus={(e) => { e.stopPropagation(); clearTimeout(timers.current.hide) }} onBlur={(e) => e.stopPropagation()}
           onDragStart={(e) => { e.preventDefault(); e.stopPropagation() }}
-          style={{ position: 'fixed', left: pos.left, top: pos.top, width: 440, maxHeight: '80vh', overflowY: 'auto', zIndex: 60,
-            transform: pos.above ? 'translateY(-100%)' : undefined }}
+          style={{ position: 'fixed', left: pos.left, top: pos.top, width: 440, maxHeight: pos.maxHeight, height: pos.height ?? undefined, overflowY: 'auto', zIndex: 60,
+            }}
           className="card-surface p-4 shadow-2xl border border-white/[0.12] bg-surf-2"
           role="tooltip"
         >
