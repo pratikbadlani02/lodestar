@@ -158,7 +158,7 @@ export default function Earnings() {
     if (!id) return
     try {
       const q = await api.getWatchlistQuotes(id)
-      const syms = (q.items || q.symbols || q.results || []).map((x) => x.symbol || x).filter(Boolean)
+      const syms = (q.items || q.symbols || q.results || Object.keys(q.quotes || {})).map((x) => x.symbol || x).filter(Boolean)
       if (syms.length) {
         const j = syms.join(',')
         setSymbolsInput(j); setSymbols(j)

@@ -2,9 +2,10 @@ import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import {
   Plus, X, RefreshCw, Star, Trash2, Pencil, Layers, Download, GripVertical, StickyNote,
-  TrendingUp, TrendingDown, ChevronUp, ChevronDown, BarChart2, ShoppingCart, Loader2,
+  TrendingUp, TrendingDown, ChevronUp, ChevronDown, BarChart2, ShoppingCart, Loader2, PanelRight, Copy,
 } from 'lucide-react'
-import { api } from '../lib/api'
+import { api, DEFAULT_LIST_ID } from '../lib/api'
+import { WATCH_EVENT } from '../lib/marketDefaults'
 import { toast } from '../lib/toast'
 import {
   PageShell, PageHeader, Card, Button, IconButton, Modal, Pill, TabStrip, Sparkline,
@@ -122,6 +123,16 @@ export default function Watchlists() {
   }, [selectedId, selected?.symbols?.length])
 
   useEffect(() => { loadLists(); api.getSubsectorTaxonomy().then(setTaxonomy).catch(() => {}) }, [])
+  // The side panel edits the default list in this browser; pick those changes up here.
+  useEffect(() => {
+    const sync = () => api.listWatchlists().then((data) => {
+      const d = data.find((l) => l.id === DEFAULT_LIST_ID)
+      if (d) setLists((ls) => (ls.some((l) => l.id === DEFAULT_LIST_ID)
+        ? ls.map((l) => (l.id === DEFAULT_LIST_ID ? d : l)) : [d, ...ls]))
+    }).catch(() => {})
+    window.addEventListener(WATCH_EVENT, sync)
+    return () => window.removeEventListener(WATCH_EVENT, sync)
+  }, [])
   useEffect(() => {
     setQuotes(null); loadQuotes()
     const i = setInterval(loadQuotes, 15000)
@@ -150,7 +161,16 @@ export default function Watchlists() {
     }
   }
 
+  async function saveCopy() {
+    try {
+      const wl = await api.createWatchlist({ name: `${selected.name.replace(/ \(side panel\)$/, '')} (saved)`, symbols: selected.symbols, items: selected.items || {} })
+      setLists((ls) => [...ls, wl]); setSelectedId(wl.id)
+      toast.success('Saved a copy to your account', { description: 'It now syncs across devices; the side-panel list is unchanged.' })
+    } catch (e) { toast.error('Could not save a copy', { description: e.message }) }
+  }
+
   async function deleteList(id) {
+    if (id === DEFAULT_LIST_ID) return
     if (!confirm('Delete this watchlist?')) return
     await api.deleteWatchlist(id)
     const next = lists.filter((l) => l.id !== id)
@@ -418,13 +438,17 @@ export default function Watchlists() {
                     <div key={l.id} onClick={() => setSelectedId(l.id)}
                       className={`group flex items-center gap-2 px-2.5 py-2 rounded-lg cursor-pointer transition ${
                         selectedId === l.id ? 'bg-white/[0.06] text-ink-1' : 'text-ink-3 hover:bg-white/[0.03] hover:text-ink-1'}`}>
-                      <Star size={12} className={selectedId === l.id ? 'text-warn' : 'text-ink-5'} />
+                      {l.virtual
+                        ? <PanelRight size={12} className={selectedId === l.id ? 'text-accent' : 'text-ink-5'} />
+                        : <Star size={12} className={selectedId === l.id ? 'text-warn' : 'text-ink-5'} />}
                       <span className="flex-1 text-xs truncate">{l.name}</span>
                       <span className="text-2xs font-mono tabular text-ink-4">{l.symbols.length}</span>
-                      <button onClick={(e) => { e.stopPropagation(); deleteList(l.id) }}
-                        className="opacity-0 group-hover:opacity-100 text-ink-4 hover:text-down transition">
-                        <Trash2 size={11} />
-                      </button>
+                      {!l.virtual && (
+                        <button onClick={(e) => { e.stopPropagation(); deleteList(l.id) }}
+                          className="opacity-0 group-hover:opacity-100 text-ink-4 hover:text-down transition">
+                          <Trash2 size={11} />
+                        </button>
+                      )}
                     </div>
                   ))}
                 </>
@@ -448,7 +472,13 @@ export default function Watchlists() {
               <div className="px-5 py-3 border-b border-white/[0.06] flex items-center gap-3 flex-wrap">
                 <h2 className="font-display font-semibold text-ink-1 truncate">{selected.name}</h2>
                 <span className="text-2xs font-mono tabular text-ink-4">{selected.symbols.length} symbols</span>
+                {selected.virtual && (
+                  <span className="text-2xs text-ink-4" title="This is the list shown in the side panel and ticker. It is stored in this browser only; save a copy to keep it in your account and use it on other devices.">
+                    <Pill variant="accent">Side panel</Pill> <span className="hidden md:inline">saved in this browser</span>
+                  </span>
+                )}
                 <div className="flex-1" />
+                {selected.virtual && <Button size="sm" icon={Copy} onClick={saveCopy}>Save a copy to my account</Button>}
                 <label className="flex items-center gap-1.5 text-xs text-ink-3 cursor-pointer select-none">
                   <input type="checkbox" checked={groupByTag} onChange={(e) => setGroupByTag(e.target.checked)} />
                   Group by tag

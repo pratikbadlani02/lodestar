@@ -2,6 +2,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -219,6 +220,28 @@ async def get_all_overview(db: AsyncSession = Depends(get_db), user: str = Depen
     for wl in lists:
         syms.extend(s.upper() for s in (wl.symbols or []) if s.upper() not in syms)
     return {"watchlist_id": "all", **(await _overview_for(db, syms))}
+
+
+class AdhocSymbols(BaseModel):
+    symbols: list[str] = Field(default_factory=list, max_length=300)
+
+
+# The side-panel ("Default") list lives in the browser, not the database, so the app sends its symbols here
+# to get the same quotes / overview a saved list gets. Registered before the /{watchlist_id} routes.
+@router.post("/adhoc/quotes")
+async def adhoc_quotes(payload: AdhocSymbols, user: str = Depends(get_current_user)) -> dict:
+    syms = _clean_symbols(payload.symbols)
+    return {"watchlist_id": "default", "quotes": await _quotes_for(syms) if syms else {}}
+
+
+@router.post("/adhoc/overview")
+async def adhoc_overview(
+    payload: AdhocSymbols,
+    db: AsyncSession = Depends(get_db),
+    user: str = Depends(get_current_user),
+) -> dict:
+    syms = _clean_symbols(payload.symbols)
+    return {"watchlist_id": "default", **(await _overview_for(db, syms))}
 
 
 @router.get("/{watchlist_id}/quotes")

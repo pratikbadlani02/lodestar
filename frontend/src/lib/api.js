@@ -1,4 +1,6 @@
 // API client v2 — adds analytics, optimizer, alerts, websocket
+import { loadWatch, persistWatch, loadWatchItems, persistWatchItems } from './marketDefaults'
+
 const BASE = '/api'
 
 function getToken() { return sessionStorage.getItem('quant_token') }
@@ -42,6 +44,13 @@ async function request(method, path, body) {
   }
   if (res.status === 204) return null
   return res.json()
+}
+
+export const DEFAULT_LIST_ID = 'default'
+function defaultList(market) {
+  const m = mkt(market)
+  return { id: DEFAULT_LIST_ID, name: 'Default (side panel)', owner: 'you', virtual: true,
+    symbols: loadWatch(m), items: loadWatchItems(m) }
 }
 
 export const api = {
@@ -106,12 +115,54 @@ export const api = {
   exportBacktestCsv: (id) => window.open(`${BASE}/export/backtest/${id}/trades.csv`, '_blank'),
 
   // ── v3 Webull features ────────────────────────────────────────
-  listWatchlists: (market) => request('GET', `/watchlists?market=${mkt(market)}`),
+  // The side-panel list ("Default") lives in this browser, not the database. It is added to the lists for
+  // signed-in users and every call below understands its id, so each page's list picker shows it.
+  listWatchlists: async (market) => {
+    const db = await request('GET', `/watchlists?market=${mkt(market)}`)
+    return getToken() ? [defaultList(market), ...db] : db
+  },
   createWatchlist: (d) => request('POST', '/watchlists', d),
-  updateWatchlist: (id, d) => request('PATCH', `/watchlists/${id}`, d),
-  deleteWatchlist: (id) => request('DELETE', `/watchlists/${id}`),
-  getWatchlistQuotes: (id) => request('GET', `/watchlists/${id}/quotes`),   // id may be 'all'
-  getWatchlistOverview: (id) => request('GET', `/watchlists/${id}/overview`), // id may be 'all'
+  updateWatchlist: async (id, d) => {
+    if (id !== DEFAULT_LIST_ID) return request('PATCH', `/watchlists/${id}`, d)
+    const m = mkt()
+    const symbols = d.symbols ? [...new Set(d.symbols.map((x) => String(x).trim().toUpperCase()).filter(Boolean))] : loadWatch(m)
+    if (d.symbols) persistWatch(m, symbols)
+    if (d.items || d.symbols) {
+      const keep = new Set(symbols)
+      const items = d.items || loadWatchItems(m)
+      persistWatchItems(m, Object.fromEntries(Object.entries(items).filter(([k]) => keep.has(k))))
+    }
+    return defaultList(m)
+  },
+  deleteWatchlist: (id) => (id === DEFAULT_LIST_ID
+    ? Promise.reject(new Error('The default list powers the side panel and can’t be deleted'))
+    : request('DELETE', `/watchlists/${id}`)),
+  getWatchlistQuotes: async (id) => {
+    if (id === DEFAULT_LIST_ID) {
+      const d = defaultList()
+      return { ...(await request('POST', '/watchlists/adhoc/quotes', { symbols: d.symbols })), name: d.name }
+    }
+    const r = await request('GET', `/watchlists/${id}/quotes`)   // id may be 'all'
+    if (id !== 'all' || !getToken()) return r
+    // "All lists" also covers the default list: fetch whatever the server doesn't already know about.
+    const d = defaultList()
+    const extra = d.symbols.filter((s) => !(s in (r.lists || {})))
+    const more = extra.length ? await request('POST', '/watchlists/adhoc/quotes', { symbols: extra }).catch(() => null) : null
+    const lists = { ...(r.lists || {}) }
+    for (const s of d.symbols) lists[s] = [...(lists[s] || []), d.name]
+    return { ...r, quotes: { ...r.quotes, ...(more?.quotes || {}) }, lists }
+  },
+  getWatchlistOverview: async (id) => {
+    if (id === DEFAULT_LIST_ID) return request('POST', '/watchlists/adhoc/overview', { symbols: defaultList().symbols })
+    const r = await request('GET', `/watchlists/${id}/overview`)  // id may be 'all'
+    if (id !== 'all' || !getToken()) return r
+    const have = new Set((r.rows || []).map((x) => x.symbol))
+    const extra = defaultList().symbols.filter((s) => !have.has(s))
+    if (!extra.length) return r
+    const more = await request('POST', '/watchlists/adhoc/overview', { symbols: extra }).catch(() => null)
+    return more ? { ...r, rows: [...(r.rows || []), ...more.rows],
+      fundamentals_pending: (r.fundamentals_pending || 0) + (more.fundamentals_pending || 0) } : r
+  },
 
   // ── Subsector watchlists (shared; writes are admin-only) ───────
   getSubsectorTaxonomy: () => request('GET', '/subsectors/taxonomy'),

@@ -41,3 +41,15 @@ export function persistWatch(market, arr) {
   // Same-tab listeners (ticker strip, rail, Stocks panel) re-read the list.
   try { window.dispatchEvent(new CustomEvent(WATCH_EVENT, { detail: market })) } catch {}
 }
+
+// Per-symbol note / target / tag for the side-panel list (a saved list keeps these in the database).
+const ITEMS_KEY = { us: 'quant_railwatch_items_v1', in: 'quant_railwatch_items_in_v1' }
+export function loadWatchItems(market) {
+  try {
+    const o = JSON.parse(localStorage.getItem(ITEMS_KEY[market] || ITEMS_KEY.us) || '{}')
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : {}
+  } catch { return {} }
+}
+export function persistWatchItems(market, obj) {
+  try { localStorage.setItem(ITEMS_KEY[market] || ITEMS_KEY.us, JSON.stringify(obj || {})) } catch {}
+}

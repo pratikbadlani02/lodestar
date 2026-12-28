@@ -229,6 +229,11 @@ Personal watchlists (`app/api/watchlists.py`) also gained per-symbol `items` (no
 migration `0009`), `GET /watchlists/{id|all}/overview` (daily-bar performance, market cap, valuation,
 sparkline, subsector links) and `GET /watchlists/all/quotes` for the combined "All lists" view.
 
+The side-panel / ticker list ("Default") is stored in the browser (`quant_railwatch_v1`, `lib/marketDefaults.js`), not the
+database, so it works signed-out. `lib/api.js` adds it as a virtual list (`id: 'default'`) to `listWatchlists` for signed-in
+users and routes its quotes/overview through `POST /watchlists/adhoc/{quotes,overview}`, its edits to localStorage, and
+"All lists" merges it in — so every list picker shows it. The Watchlists page has a "Save a copy to my account" button.
+
 ## API & frontend layout
 
 - **API routers** live in `app/api/` and are all mounted under `/api` in `app/main.py`
