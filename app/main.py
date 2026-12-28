@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import account, audit, auth, backtests, control, health, market, orders, strategies
-from app.api import realtime, watchlists, price_alerts, users
+from app.api import realtime, watchlists, price_alerts, users, subsectors
 from app.api.analytics import router as analytics_router, alerts_router, optimizer_router, export_router
 from app.core.config import settings
 from app.core.db import engine
@@ -76,6 +76,7 @@ for r in [
     realtime.router,
     # v3 (Webull features):
     watchlists.router, price_alerts.router, users.router,
+    subsectors.router,
 ]:
     app.include_router(r, prefix="/api")
 

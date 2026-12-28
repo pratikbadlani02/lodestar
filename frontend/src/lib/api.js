@@ -112,6 +112,21 @@ export const api = {
   deleteWatchlist: (id) => request('DELETE', `/watchlists/${id}`),
   getWatchlistQuotes: (id) => request('GET', `/watchlists/${id}/quotes`),
 
+  // ── Subsector watchlists (shared; writes are admin-only) ───────
+  getSubsectorTaxonomy: () => request('GET', '/subsectors/taxonomy'),
+  getSubsectorSummary: ({ sector, subsectors } = {}) => {
+    const p = new URLSearchParams()
+    if (sector) p.set('sector', sector)
+    if (subsectors) p.set('subsectors', subsectors)
+    const q = p.toString()
+    return request('GET', `/subsectors/summary${q ? `?${q}` : ''}`)
+  },
+  getSubsector: (slug, sort = 'market_cap', order = 'desc') =>
+    request('GET', `/subsectors/${slug}?sort=${sort}&order=${order}`),
+  addSubsectorSymbols: (slug, symbols) => request('POST', `/subsectors/${slug}/symbols`, { symbols }),
+  removeSubsectorSymbol: (slug, symbol) => request('DELETE', `/subsectors/${slug}/symbols/${encodeURIComponent(symbol)}`),
+  restoreSubsectorDefaults: (slug) => request('POST', `/subsectors/${slug}/restore-defaults`),
+
   getNews: (symbols, limit = 20, market) => {
     const p = new URLSearchParams({ limit, market: mkt(market) })
     if (symbols) p.set('symbols', symbols)

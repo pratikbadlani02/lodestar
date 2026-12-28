@@ -5,7 +5,7 @@ import {
   ShieldAlert, Settings, LogOut, LogIn, Lock, Activity, AlertTriangle,
   Sparkles, Bell, Shield, GitCompare, Star, Newspaper, BellRing, Users,
   TrendingUp, Filter, Zap, FlaskConical,
-  Layers, Building2, Calendar, LayoutGrid,
+  Layers, Boxes, Building2, Calendar, LayoutGrid,
   Radio, Bitcoin, Coins, Gauge, PanelLeftClose, PanelLeftOpen, ChevronDown,
   X, GraduationCap, Radar,
 } from 'lucide-react'
@@ -62,6 +62,7 @@ const NAV_GROUPS = [
     { to: '/orders',      icon: ListOrdered,  label: 'Orders',       priv: true },
     { to: '/positions',   icon: Briefcase,    label: 'Positions',    priv: true },
     { to: '/watchlists',  icon: Star,         label: 'Watchlists',   priv: true },
+    { to: '/subsectors',  icon: Boxes,        label: 'Subsectors',   priv: true },
   ]},
   { id: 'strategy', label: 'Strategy', items: [
     { to: '/strategies',  icon: Bot,          label: 'Strategies',       priv: true },

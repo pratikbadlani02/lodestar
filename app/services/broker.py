@@ -290,6 +290,46 @@ class AlpacaBroker:
             params["page_token"] = next_token
         return all_bars
 
+    async def get_multi_bars(
+        self,
+        symbols: list[str],
+        timeframe: str = "1Day",
+        start: datetime | None = None,
+        end: datetime | None = None,
+        adjustment: str = "split",
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Bars for many symbols in one (paginated) call -> {symbol: [bars]}.
+
+        Used for batch comparisons (subsector performance) where one request per
+        symbol would be slow. Callers should keep batches to ~100 symbols.
+        """
+        c = await self._get_client()
+        params: dict[str, Any] = {
+            "symbols": ",".join(s.upper() for s in symbols),
+            "timeframe": timeframe,
+            "limit": 10000,
+            "adjustment": adjustment,
+            "feed": "iex",
+        }
+        if start:
+            params["start"] = start.isoformat()
+        if end:
+            params["end"] = end.isoformat()
+
+        out: dict[str, list[dict[str, Any]]] = {}
+        while True:
+            r = await c.get(f"{self.data_base}/v2/stocks/bars", params=params)
+            if r.status_code != 200:
+                raise AlpacaError(f"get_multi_bars failed: {r.status_code} {r.text}")
+            data = r.json()
+            for sym, bars in (data.get("bars") or {}).items():
+                out.setdefault(sym, []).extend(bars or [])
+            token = data.get("next_page_token")
+            if not token:
+                break
+            params["page_token"] = token
+        return out
+
 
 # Singleton
 _broker: AlpacaBroker | None = None

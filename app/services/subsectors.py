@@ -1,0 +1,275 @@
+"""Subsector analytics: performance, valuation and growth for a basket of tickers.
+
+Data sources (no new vendor):
+  • Prices / % change — Alpaca daily bars (IEX feed), one batched call per ~100 symbols.
+  • Market cap, P/E, forward P/E, P/S, EV/EBITDA, growth, margins —
+    ``fundamentals.get_profile`` (Yahoo, with the Finnhub fallback on Render where
+    Yahoo is blocked). Those lookups are slow and rate-limited, so they run in the
+    background and are cached; callers get whatever is ready within a short
+    time budget plus a ``pending`` count and are expected to ask again.
+
+Everything here is a pure read — it never touches the broker's trading side.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import statistics
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+
+from app.core.logging import get_logger
+from app.services import fundamentals as fund
+from app.services.broker import AlpacaError, get_broker
+from app.services.control import get_redis
+from app.services.subsector_taxonomy import SYMBOL_NAMES
+
+logger = get_logger(__name__)
+
+TTL_PERF = 60 * 5
+TTL_METRICS = 60 * 60 * 6
+TTL_METRICS_EMPTY = 60 * 10          # negative cache: bad ticker / provider hiccup
+METRICS_BUDGET_S = 8.0                # how long a request waits for fundamentals
+BARS_BATCH = 100
+PERIODS = ("1d", "1w", "1m", "3m", "ytd")
+_LOOKBACK = {"1w": 5, "1m": 21, "3m": 63}   # trading days
+
+# Valuation / growth fields summarised per subsector (key, is a multiple?)
+METRIC_KEYS = (
+    "pe", "fwd_pe", "ps", "ev_ebitda",
+    "rev_growth", "eps_growth", "gross_margin", "op_margin",
+)
+MULTIPLES = {"pe", "fwd_pe", "ps", "ev_ebitda"}
+
+
+# ── Small helpers ────────────────────────────────────────────────
+def _num(v: Any) -> float | None:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _median(values: list[float | None]) -> float | None:
+    clean = [v for v in values if v is not None]
+    return statistics.median(clean) if clean else None
+
+
+def _mean(values: list[float | None]) -> float | None:
+    clean = [v for v in values if v is not None]
+    return sum(clean) / len(clean) if clean else None
+
+
+# ── Performance (price % change) ─────────────────────────────────
+def _performance_from_bars(bars: list[dict]) -> dict[str, Any]:
+    """% changes from a list of Alpaca daily bars (ascending)."""
+    closes: list[tuple[date, float]] = []
+    for b in bars:
+        c = _num(b.get("c"))
+        if c is None or c <= 0:
+            continue
+        try:
+            d = datetime.fromisoformat(b["t"].replace("Z", "+00:00")).date()
+        except (KeyError, ValueError, AttributeError):
+            continue
+        closes.append((d, c))
+    out: dict[str, Any] = {"price": None, "as_of": None, **{f"change_{p}": None for p in PERIODS}}
+    if not closes:
+        return out
+    last_d, last = closes[-1]
+    out["price"], out["as_of"] = last, last_d.isoformat()
+    if len(closes) >= 2:
+        out["change_1d"] = (last / closes[-2][1] - 1) * 100
+    for key, n in _LOOKBACK.items():
+        if len(closes) > n:
+            out[f"change_{key}"] = (last / closes[-1 - n][1] - 1) * 100
+    # YTD: last close of the previous calendar year (None for this year's IPOs).
+    prior = [c for d, c in closes if d.year < last_d.year]
+    if prior:
+        out["change_ytd"] = (last / prior[-1] - 1) * 100
+    return out
+
+
+async def get_performance(symbols: list[str]) -> tuple[dict[str, dict], str | None]:
+    """{symbol: performance dict}, plus an error string if the price feed failed.
+
+    Per-symbol results are cached for 5 minutes; only cache misses hit Alpaca.
+    """
+    syms = sorted({s.upper() for s in symbols})
+    result: dict[str, dict] = {}
+    missing: list[str] = []
+    r = None
+    try:
+        r = await get_redis()
+        cached = await r.mget([f"sub:perf:v1:{s}" for s in syms]) if syms else []
+        for s, raw in zip(syms, cached):
+            if raw:
+                result[s] = json.loads(raw)
+            else:
+                missing.append(s)
+    except Exception as e:  # noqa: BLE001 — cache is optional
+        logger.warning("subsector_perf_cache_read_failed", error=str(e))
+        missing = [s for s in syms if s not in result]
+
+    error: str | None = None
+    if missing:
+        start = datetime.now(timezone.utc) - timedelta(days=400)
+        broker = get_broker()
+        for i in range(0, len(missing), BARS_BATCH):
+            chunk = missing[i:i + BARS_BATCH]
+            try:
+                bars = await broker.get_multi_bars(chunk, "1Day", start=start)
+            except AlpacaError as e:
+                error = f"price feed error: {e}"[:300]
+                logger.warning("subsector_perf_failed", error=str(e))
+                continue
+            for s in chunk:
+                result[s] = _performance_from_bars(bars.get(s) or [])
+            if r is not None:
+                try:
+                    pipe = r.pipeline()
+                    for s in chunk:
+                        pipe.set(f"sub:perf:v1:{s}", json.dumps(result[s]), ex=TTL_PERF)
+                    await pipe.execute()
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("subsector_perf_cache_write_failed", error=str(e))
+    return result, error
+
+
+# ── Fundamentals (market cap, valuation, growth) ─────────────────
+def _reduce_profile(p: dict[str, Any]) -> dict[str, Any]:
+    """Pick the comparison fields out of a Yahoo/Finnhub-shaped profile."""
+    ev, ebitda = _num(p.get("enterpriseValue")), _num(p.get("ebitda"))
+    pe, fwd_pe, ps = _num(p.get("trailingPE")), _num(p.get("forwardPE")), _num(p.get("priceToSalesTrailing12Months"))
+    return {
+        "name": p.get("shortName") or p.get("longName"),
+        "market_cap": _num(p.get("marketCap")),
+        # Negative / zero multiples are meaningless for a median (loss-making firms).
+        "pe": pe if pe and pe > 0 else None,
+        "fwd_pe": fwd_pe if fwd_pe and fwd_pe > 0 else None,
+        "ps": ps if ps and ps > 0 else None,
+        "ev_ebitda": ev / ebitda if ev and ebitda and ev > 0 and ebitda > 0 else None,
+        "rev_growth": _num(p.get("revenueGrowth")),
+        "eps_growth": _num(p.get("earningsGrowth")),
+        "gross_margin": _num(p.get("grossMargins")),
+        "op_margin": _num(p.get("operatingMargins")),
+        "source": p.get("data_source"),
+    }
+
+
+_inflight: dict[str, asyncio.Task] = {}
+_fetch_sem = asyncio.Semaphore(6)
+
+
+async def _load_metrics(sym: str) -> dict[str, Any] | None:
+    """Fetch + cache one symbol's metrics; None if the provider returned nothing."""
+    async with _fetch_sem:
+        try:
+            profile = await fund.get_profile(sym, full=False)
+        except Exception as e:  # noqa: BLE001 — never let one symbol sink the batch
+            logger.warning("subsector_metrics_failed", symbol=sym, error=str(e))
+            return None
+    metrics = _reduce_profile(profile)
+    has_data = metrics["market_cap"] is not None or metrics["pe"] is not None
+    try:
+        r = await get_redis()
+        await r.set(f"sub:metrics:v1:{sym}", json.dumps(metrics),
+                    ex=TTL_METRICS if has_data else TTL_METRICS_EMPTY)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("subsector_metrics_cache_write_failed", error=str(e))
+    return metrics
+
+
+def _start(sym: str) -> asyncio.Task:
+    """One shared background task per symbol, whoever asked first."""
+    task = _inflight.get(sym)
+    if task is None or task.done():
+        task = asyncio.create_task(_load_metrics(sym))
+        _inflight[sym] = task
+        task.add_done_callback(lambda t, s=sym: _inflight.pop(s, None) if _inflight.get(s) is t else None)
+    return task
+
+
+async def get_metrics(
+    symbols: list[str], budget_s: float = METRICS_BUDGET_S,
+) -> tuple[dict[str, dict], int]:
+    """{symbol: metrics} for what is cached or arrives within ``budget_s``,
+    and how many symbols are still loading in the background."""
+    syms = sorted({s.upper() for s in symbols})
+    result: dict[str, dict] = {}
+    todo: list[str] = []
+    try:
+        r = await get_redis()
+        cached = await r.mget([f"sub:metrics:v1:{s}" for s in syms]) if syms else []
+        for s, raw in zip(syms, cached):
+            if raw:
+                result[s] = json.loads(raw)
+            else:
+                todo.append(s)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("subsector_metrics_cache_read_failed", error=str(e))
+        todo = syms
+
+    pending = 0
+    if todo:
+        tasks = {s: _start(s) for s in todo}
+        done, not_done = await asyncio.wait(tasks.values(), timeout=budget_s)
+        pending = len(not_done)
+        for s, t in tasks.items():
+            if t in done and not t.cancelled() and t.exception() is None and t.result():
+                result[s] = t.result()
+    return result, pending
+
+
+# ── Summaries ────────────────────────────────────────────────────
+def company_name(symbol: str, metrics: dict | None) -> str | None:
+    return SYMBOL_NAMES.get(symbol) or ((metrics or {}).get("name"))
+
+
+def build_rows(symbols: list[str], perf: dict[str, dict], metrics: dict[str, dict]) -> list[dict]:
+    rows = []
+    for s in symbols:
+        p, m = perf.get(s) or {}, metrics.get(s) or {}
+        rows.append({
+            "symbol": s,
+            "name": company_name(s, m),
+            "price": p.get("price"),
+            **{f"change_{k}": p.get(f"change_{k}") for k in PERIODS},
+            "market_cap": m.get("market_cap"),
+            **{k: m.get(k) for k in METRIC_KEYS},
+        })
+    return rows
+
+
+SORT_FIELDS = {
+    "symbol", "price", "market_cap", *(f"change_{k}" for k in PERIODS), *METRIC_KEYS,
+}
+
+
+def sort_rows(rows: list[dict], sort: str, descending: bool) -> list[dict]:
+    """Sort by a field; rows without a value always go last."""
+    have = [r for r in rows if r.get(sort) is not None]
+    lack = [r for r in rows if r.get(sort) is None]
+    have.sort(key=lambda r: r[sort], reverse=descending)
+    return have + lack
+
+
+def summarize(rows: list[dict]) -> dict[str, Any]:
+    """Aggregate a subsector's constituent rows."""
+    caps = [r["market_cap"] for r in rows if r.get("market_cap")]
+    return {
+        "names": len(rows),
+        "priced": sum(1 for r in rows if r.get("price") is not None),
+        # Equal-weight average % change over each window (names without data skipped).
+        "performance": {k: _mean([r.get(f"change_{k}") for r in rows]) for k in PERIODS},
+        "market_cap": {
+            "total": sum(caps) if caps else None,
+            "median": statistics.median(caps) if caps else None,
+            "covered": len(caps),
+        },
+        "median": {k: _median([r.get(k) for r in rows]) for k in METRIC_KEYS},
+        # How many names actually contributed to each median.
+        "coverage": {k: sum(1 for r in rows if r.get(k) is not None) for k in METRIC_KEYS},
+    }

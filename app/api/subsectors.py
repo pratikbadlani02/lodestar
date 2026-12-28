@@ -1,0 +1,214 @@
+"""Sector → subsector watchlists with performance and valuation comparison.
+
+Subsector watchlists are shared (one set for the whole app), seeded from
+``app/services/subsector_taxonomy.py`` by migration 0007.
+Reads: any logged-in user.  Writes (edit constituents): admin only.
+"""
+import re
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.db import get_db
+from app.core.markets import Market, detect_market
+from app.core.models import Sector, Subsector, SubsectorSymbol
+from app.core.security import get_current_user, require_admin
+from app.services import subsectors as svc
+from app.services.audit import audit
+from app.services.subsector_taxonomy import default_symbols
+
+router = APIRouter(prefix="/subsectors", tags=["Subsectors"])
+
+_TICKER = re.compile(r"^[A-Z]{1,5}([.-][A-Z])?$")
+
+
+class AddSymbols(BaseModel):
+    symbols: list[str] = Field(..., min_length=1, max_length=50)
+
+
+# ── Helpers ──────────────────────────────────────────────────────
+def _sub_dict(sub: Subsector, sector: Sector) -> dict:
+    return {
+        "slug": sub.slug,
+        "name": sub.name,
+        "group": sub.group_name,
+        "adjacent": sub.is_adjacent,
+        "gics_sector": sub.gics_sector,
+        "sector_slug": sector.slug,
+        "sector_name": sector.name,
+        "symbol_count": len(sub.members),
+    }
+
+
+async def _load_subsector(db: AsyncSession, slug: str) -> Subsector:
+    res = await db.execute(
+        select(Subsector).where(Subsector.slug == slug)
+        .options(selectinload(Subsector.members), selectinload(Subsector.sector))
+    )
+    sub = res.scalar_one_or_none()
+    if not sub:
+        raise HTTPException(status_code=404, detail="Subsector not found")
+    return sub
+
+
+async def _load_sectors(db: AsyncSession) -> list[Sector]:
+    res = await db.execute(
+        select(Sector).order_by(Sector.sort_order)
+        .options(selectinload(Sector.subsectors).selectinload(Subsector.members))
+    )
+    return list(res.scalars().unique().all())
+
+
+def _feed_meta(perf_error: str | None, pending: int) -> dict:
+    return {"price_error": perf_error, "fundamentals_pending": pending}
+
+
+# ── Taxonomy ─────────────────────────────────────────────────────
+@router.get("/taxonomy")
+async def taxonomy(
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(get_current_user),
+) -> dict:
+    """Sector → (industry group) → subsector tree with symbol counts."""
+    sectors = await _load_sectors(db)
+    return {"sectors": [
+        {
+            "slug": sec.slug, "name": sec.name,
+            "subsectors": [_sub_dict(sub, sec) for sub in sec.subsectors],
+        }
+        for sec in sectors
+    ]}
+
+
+# ── Per-subsector summary (performance + valuation/growth medians) ──
+@router.get("/summary")
+async def summary(
+    sector: str | None = Query(default=None, description="Sector slug; omit for every sector"),
+    subsectors: str | None = Query(default=None, description="Comma-separated subsector slugs (overrides sector)"),
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(get_current_user),
+) -> dict:
+    """One summary per subsector: equal-weight average % change (1D/1W/1M/3M/YTD),
+    name count, total and median market cap, and median valuation / growth metrics.
+
+    Fundamentals load in the background; ``fundamentals_pending`` > 0 means some
+    names are still loading, so medians may be partial — ask again in a few seconds.
+    """
+    wanted = {s.strip() for s in subsectors.split(",") if s.strip()} if subsectors else None
+    chosen: list[tuple[Sector, Subsector]] = []
+    for sec in await _load_sectors(db):
+        if sector and sec.slug != sector:
+            continue
+        for sub in sec.subsectors:
+            if wanted is None or sub.slug in wanted:
+                chosen.append((sec, sub))
+    if sector and not chosen and wanted is None:
+        raise HTTPException(status_code=404, detail="Sector not found")
+
+    all_syms = sorted({m.symbol for _sec, sub in chosen for m in sub.members})
+    perf, perf_error = await svc.get_performance(all_syms)
+    metrics, pending = await svc.get_metrics(all_syms)
+
+    out = []
+    for sec, sub in chosen:
+        syms = [m.symbol for m in sub.members]
+        rows = svc.build_rows(syms, perf, metrics)
+        out.append({**_sub_dict(sub, sec), **svc.summarize(rows)})
+    return {"subsectors": out, **_feed_meta(perf_error, pending)}
+
+
+# ── One subsector: watchlist + sortable constituents ────────────
+@router.get("/{slug}")
+async def get_subsector(
+    slug: str,
+    sort: str = Query(default="market_cap", description="symbol | price | market_cap | change_1d|1w|1m|3m|ytd | pe | fwd_pe | ps | ev_ebitda | rev_growth | eps_growth | gross_margin | op_margin"),
+    order: str = Query(default="desc", pattern="^(asc|desc)$"),
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(get_current_user),
+) -> dict:
+    """The subsector's watchlist with performance, market cap and valuation per
+    constituent, sorted by any field (e.g. ``sort=change_1m`` or ``sort=market_cap``)."""
+    if sort not in svc.SORT_FIELDS:
+        raise HTTPException(status_code=400, detail=f"sort must be one of {sorted(svc.SORT_FIELDS)}")
+    sub = await _load_subsector(db, slug)
+    syms = [m.symbol for m in sub.members]
+    perf, perf_error = await svc.get_performance(syms)
+    metrics, pending = await svc.get_metrics(syms)
+    rows = svc.build_rows(syms, perf, metrics)
+    defaults = set(default_symbols(sub.slug))
+    for r in rows:
+        r["is_default"] = r["symbol"] in defaults
+    return {
+        **_sub_dict(sub, sub.sector),
+        "sort": sort, "order": order,
+        "constituents": svc.sort_rows(rows, sort, order == "desc"),
+        "summary": svc.summarize(rows),
+        "removed_defaults": sorted(defaults - set(syms)),
+        **_feed_meta(perf_error, pending),
+    }
+
+
+# ── Edit constituents (admin) ────────────────────────────────────
+@router.post("/{slug}/symbols", status_code=201)
+async def add_symbols(
+    slug: str,
+    payload: AddSymbols,
+    db: AsyncSession = Depends(get_db),
+    admin: str = Depends(require_admin),
+) -> dict:
+    sub = await _load_subsector(db, slug)
+    existing = {m.symbol for m in sub.members}
+    added, skipped = [], []
+    for raw in payload.symbols:
+        sym = raw.strip().upper()
+        if not _TICKER.match(sym) or detect_market(sym) != Market.US:
+            raise HTTPException(status_code=400, detail=f"'{raw}' is not a valid US ticker")
+        if sym in existing or sym in added:
+            skipped.append(sym)
+            continue
+        db.add(SubsectorSymbol(subsector_id=sub.id, symbol=sym, added_by=admin))
+        added.append(sym)
+    try:
+        await db.flush()
+    except IntegrityError:
+        raise HTTPException(status_code=409, detail="Symbol already in this subsector")
+    await audit(db, admin, "subsector.add_symbols", resource=slug, details={"added": added})
+    return {"slug": slug, "added": added, "skipped": skipped}
+
+
+@router.delete("/{slug}/symbols/{symbol}", status_code=204)
+async def remove_symbol(
+    slug: str,
+    symbol: str,
+    db: AsyncSession = Depends(get_db),
+    admin: str = Depends(require_admin),
+) -> None:
+    sub = await _load_subsector(db, slug)
+    sym = symbol.upper()
+    member = next((m for m in sub.members if m.symbol == sym), None)
+    if not member:
+        raise HTTPException(status_code=404, detail="Symbol not in this subsector")
+    await db.delete(member)
+    await audit(db, admin, "subsector.remove_symbol", resource=slug, details={"symbol": sym})
+
+
+@router.post("/{slug}/restore-defaults")
+async def restore_defaults(
+    slug: str,
+    db: AsyncSession = Depends(get_db),
+    admin: str = Depends(require_admin),
+) -> dict:
+    """Re-add any default constituents that were removed (custom additions stay)."""
+    sub = await _load_subsector(db, slug)
+    have = {m.symbol for m in sub.members}
+    restored = [s for s in default_symbols(slug) if s not in have]
+    for sym in restored:
+        db.add(SubsectorSymbol(subsector_id=sub.id, symbol=sym, added_by=None))
+    await db.flush()
+    if restored:
+        await audit(db, admin, "subsector.restore_defaults", resource=slug, details={"restored": restored})
+    return {"slug": slug, "restored": restored}

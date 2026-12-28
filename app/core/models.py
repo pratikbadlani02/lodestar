@@ -302,6 +302,51 @@ class Watchlist(Base):
     updated_at: Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
+# ═══ SUBSECTOR WATCHLISTS ════════════════════════════════════════════════════
+# Shared (not per-user) taxonomy: sector -> subsector -> constituent symbols.
+# Seeded by migration 0007 from app/services/subsector_taxonomy.py; admins edit
+# the constituents, everyone logged in can read them.
+class Sector(Base):
+    __tablename__ = "sectors"
+    id:         Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    slug:       Mapped[str]       = mapped_column(String(60), unique=True, nullable=False)
+    name:       Mapped[str]       = mapped_column(String(100), nullable=False)
+    sort_order: Mapped[int]       = mapped_column(Integer, nullable=False, default=0)
+
+    subsectors: Mapped[list["Subsector"]] = relationship(
+        back_populates="sector", order_by="Subsector.sort_order", cascade="all, delete-orphan",
+    )
+
+
+class Subsector(Base):
+    __tablename__ = "subsectors"
+    id:          Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    sector_id:   Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("sectors.id", ondelete="CASCADE"), nullable=False, index=True)
+    slug:        Mapped[str]       = mapped_column(String(80), unique=True, nullable=False)
+    name:        Mapped[str]       = mapped_column(String(120), nullable=False)
+    group_name:  Mapped[Optional[str]] = mapped_column(String(120), nullable=True)   # GICS industry group
+    is_adjacent: Mapped[bool]      = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    gics_sector: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)   # official home of an adjacent subsector
+    sort_order:  Mapped[int]       = mapped_column(Integer, nullable=False, default=0)
+
+    sector:  Mapped["Sector"] = relationship(back_populates="subsectors")
+    members: Mapped[list["SubsectorSymbol"]] = relationship(
+        back_populates="subsector", order_by="SubsectorSymbol.added_at", cascade="all, delete-orphan",
+    )
+
+
+class SubsectorSymbol(Base):
+    __tablename__ = "subsector_symbols"
+    __table_args__ = (UniqueConstraint("subsector_id", "symbol", name="uq_subsector_symbol"),)
+    id:           Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    subsector_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("subsectors.id", ondelete="CASCADE"), nullable=False, index=True)
+    symbol:       Mapped[str]       = mapped_column(String(20), nullable=False)
+    added_by:     Mapped[Optional[str]] = mapped_column(String(100), nullable=True)  # null = seeded default
+    added_at:     Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    subsector: Mapped["Subsector"] = relationship(back_populates="members")
+
+
 # ═══ PRICE ALERTS ════════════════════════════════════════════════════════════
 class PriceAlert(Base):
     __tablename__ = "price_alerts"

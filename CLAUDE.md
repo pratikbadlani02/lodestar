@@ -140,7 +140,7 @@ data) before trusting a backtest — in-sample optimisation on one stock is most
   `values_callable=lambda x: [e.value for e in x]` so asyncpg sends enum **values**
   (`"pending"`) not names (`"PENDING"`) — keep this on any new `Enum` column or inserts
   break. Enums also use `create_type=False` (migrations own the PG type).
-- **Migrations**: `alembic/versions/` (`0001` … `0006`). Schema changes go through
+- **Migrations**: `alembic/versions/` (`0001` … `0007`). Schema changes go through
   Alembic, never `create_all`. `alembic/env.py` reads `DATABASE_URL` from env.
 - **DB access**: async SQLAlchemy 2.0. Use `AsyncSessionLocal()` from `app/core/db.py`.
   Two URLs in config: `database_url` (asyncpg, app) and `database_url_sync` (psycopg2,
@@ -166,11 +166,25 @@ data) before trusting a backtest — in-sample optimisation on one stock is most
 - **Audit log** — every sensitive action (order submit/reject, kill switch, liquidate,
   login) is written to `audit_log` via `services/audit.py`.
 
+## Subsector watchlists (`app/api/subsectors.py`, `app/services/subsectors.py`)
+
+A shared (not per-user) sector → subsector taxonomy with a default watchlist per subsector, shown on
+the `/subsectors` page. Tables `sectors` / `subsectors` / `subsector_symbols` (migration `0007`, seeded
+from `app/services/subsector_taxonomy.py` — pure data: edit it to change the defaults; technology is the
+GICS breakdown plus three flagged "tech-adjacent" subsectors). Reads: any logged-in user. Edits
+(add/remove symbol, restore defaults): `require_admin`, audited. Endpoints under `/api/subsectors`:
+`taxonomy`, `summary?sector=|subsectors=` (equal-weight avg % change 1D/1W/1M/3M/YTD, names, total/median
+market cap, median P/E, fwd P/E, P/S, EV/EBITDA, growth, margins) and `{slug}?sort=&order=` (constituents).
+Prices come from Alpaca batched daily bars (`AlpacaBroker.get_multi_bars`); market cap and valuation come
+from `fundamentals.get_profile` (Yahoo, Finnhub fallback), cached in Redis and loaded in the background —
+responses carry `fundamentals_pending` and the page polls until it reaches 0. Finnhub's fallback has no
+EBITDA, so EV/EBITDA (and anything Yahoo-only) is blank on Render until Yahoo is reachable.
+
 ## API & frontend layout
 
 - **API routers** live in `app/api/` and are all mounted under `/api` in `app/main.py`
   (auth, strategies, orders, account, backtests, control, market, analytics, alerts,
-  optimizer, export, realtime/WebSocket, watchlists, price_alerts, users, health, audit).
+  optimizer, export, realtime/WebSocket, watchlists, subsectors, price_alerts, users, health, audit).
   Swagger at `/api/docs`. The SPA static mount is added LAST so it can't shadow `/api/*`.
 - **Auth** — JWT bearer (`app/core/security.py`). Login (`api/auth.py`) checks the DB
   `users` table first, then falls back to the config-based admin

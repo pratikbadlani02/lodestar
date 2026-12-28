@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  Search, ArrowRight, TrendingUp, Gauge, Layers, Radio, Activity,
+  Search, ArrowRight, TrendingUp, Gauge, Layers, Boxes, Radio, Activity,
   Briefcase, ListOrdered, Bell, Settings, Sun, Moon, LogOut, Zap, Bot,
   BarChart3, Calendar, LayoutGrid, GitCompare, Building2, Users, Newspaper,
   Bitcoin, Coins, Sparkles, Filter, Shield, ShieldAlert, FlaskConical, Star,
@@ -32,6 +32,7 @@ const ROUTES = [
   { label: 'Trade',           path: '/trade',         icon: Zap,        kw: 'live order' },
   { label: 'Paper Trade',     path: '/paper',         icon: FlaskConical, kw: 'sim paper' },
   { label: 'Watchlists',      path: '/watchlists',    icon: Star,       kw: 'lists' },
+  { label: 'Subsectors',      path: '/subsectors',    icon: Boxes,      kw: 'sector industry watchlist valuation compare' },
   { label: 'Screener',        path: '/screener',      icon: Filter,     kw: 'screen filter' },
   { label: 'Market News',     path: '/market',        icon: Newspaper,  kw: 'headlines' },
   { label: 'Strategies',      path: '/strategies',    icon: Bot,        kw: 'algo signal' },

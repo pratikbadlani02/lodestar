@@ -21,6 +21,7 @@ const OptimizerDetail   = lazy(() => import('./pages/Optimizer').then(m => ({ de
 const Alerts            = lazy(() => import('./pages/Alerts'))
 const RiskAnalytics     = lazy(() => import('./pages/RiskAnalytics'))
 const Watchlists        = lazy(() => import('./pages/Watchlists'))
+const Subsectors        = lazy(() => import('./pages/Subsectors'))
 const Market            = lazy(() => import('./pages/Market'))
 const PriceAlerts       = lazy(() => import('./pages/PriceAlerts'))
 const Users             = lazy(() => import('./pages/Users'))
@@ -126,6 +127,7 @@ export default function App() {
         <Route path="orders"                  element={<Private><S><Orders /></S></Private>} />
         <Route path="positions"               element={<Private><S><Positions /></S></Private>} />
         <Route path="watchlists"              element={<Private><S><Watchlists /></S></Private>} />
+        <Route path="subsectors"              element={<Private><S><Subsectors /></S></Private>} />
         <Route path="strategies"              element={<Private><S><Strategies /></S></Private>} />
         <Route path="backtests"               element={<Private><S><Backtests /></S></Private>} />
         <Route path="backtests/:id"           element={<Private><S><BacktestDetail /></S></Private>} />
