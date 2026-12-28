@@ -151,7 +151,7 @@ async def get_profile(symbol: str, full: bool = True) -> dict[str, Any]:
             "regularMarketPrice", "regularMarketPreviousClose",
             "regularMarketOpen", "regularMarketDayHigh", "regularMarketDayLow",
             "regularMarketVolume", "bid", "ask", "bidSize", "askSize",
-            "currency",
+            "currency", "financialCurrency",
         ]
         return {"symbol": sym, **{k: _clean(info.get(k)) for k in keys}}
 

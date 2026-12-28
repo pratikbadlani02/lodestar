@@ -318,3 +318,12 @@ def default_symbols(subsector_slug: str) -> list[str]:
 SYMBOL_NAMES: dict[str, str] = {
     t: n for _sec, sub in all_subsectors() for t, n in sub["symbols"]
 }
+
+
+# Default constituents that file their financials in a non-USD currency. Quote
+# currency is USD for these ADRs, but providers can mix currencies (a TWD market
+# cap, or USD market cap / TWD revenue), so currency-dependent figures are not
+# trusted for them (see subsectors._reduce_profile).
+NON_USD_REPORTERS: frozenset[str] = frozenset({
+    "TSM", "ASML", "INFY", "ERIC", "NOK", "BABA", "PDD", "JD", "NVO", "TM", "SPOT",
+})

@@ -23,7 +23,7 @@ from app.core.logging import get_logger
 from app.services import fundamentals as fund
 from app.services.broker import AlpacaError, get_broker
 from app.services.control import get_redis
-from app.services.subsector_taxonomy import SYMBOL_NAMES
+from app.services.subsector_taxonomy import NON_USD_REPORTERS, SYMBOL_NAMES
 
 logger = get_logger(__name__)
 
@@ -139,13 +139,29 @@ async def get_performance(symbols: list[str]) -> tuple[dict[str, dict], str | No
 
 
 # ── Fundamentals (market cap, valuation, growth) ─────────────────
-def _reduce_profile(p: dict[str, Any]) -> dict[str, Any]:
-    """Pick the comparison fields out of a Yahoo/Finnhub-shaped profile."""
+def _reduce_profile(sym: str, p: dict[str, Any]) -> dict[str, Any]:
+    """Pick the comparison fields out of a Yahoo/Finnhub-shaped profile.
+
+    Companies that report in a non-USD currency (TSMC in TWD, ASML in EUR, ...) get
+    their currency-dependent figures dropped: P/S and EV/EBITDA mix a USD price with
+    local-currency financials, and the Finnhub fallback can return the market cap
+    itself in the filing currency (TSM showed ~55T, i.e. TWD). Yahoo's market cap is
+    in USD, so it is kept. Unitless ratios (P/E, growth, margins) are unaffected.
+    """
+    source = p.get("data_source")
+    fin_ccy = p.get("financialCurrency")
+    non_usd = sym in NON_USD_REPORTERS or bool(fin_ccy and fin_ccy != "USD")
     ev, ebitda = _num(p.get("enterpriseValue")), _num(p.get("ebitda"))
     pe, fwd_pe, ps = _num(p.get("trailingPE")), _num(p.get("forwardPE")), _num(p.get("priceToSalesTrailing12Months"))
+    cap = _num(p.get("marketCap"))
+    if non_usd:
+        ps = None
+        ev = None
+        if source != "Yahoo Finance":
+            cap = None
     return {
         "name": p.get("shortName") or p.get("longName"),
-        "market_cap": _num(p.get("marketCap")),
+        "market_cap": cap,
         # Negative / zero multiples are meaningless for a median (loss-making firms).
         "pe": pe if pe and pe > 0 else None,
         "fwd_pe": fwd_pe if fwd_pe and fwd_pe > 0 else None,
@@ -155,7 +171,7 @@ def _reduce_profile(p: dict[str, Any]) -> dict[str, Any]:
         "eps_growth": _num(p.get("earningsGrowth")),
         "gross_margin": _num(p.get("grossMargins")),
         "op_margin": _num(p.get("operatingMargins")),
-        "source": p.get("data_source"),
+        "source": source,
     }
 
 
@@ -171,11 +187,11 @@ async def _load_metrics(sym: str) -> dict[str, Any] | None:
         except Exception as e:  # noqa: BLE001 — never let one symbol sink the batch
             logger.warning("subsector_metrics_failed", symbol=sym, error=str(e))
             return None
-    metrics = _reduce_profile(profile)
+    metrics = _reduce_profile(sym, profile)
     has_data = metrics["market_cap"] is not None or metrics["pe"] is not None
     try:
         r = await get_redis()
-        await r.set(f"sub:metrics:v1:{sym}", json.dumps(metrics),
+        await r.set(f"sub:metrics:v2:{sym}", json.dumps(metrics),
                     ex=TTL_METRICS if has_data else TTL_METRICS_EMPTY)
     except Exception as e:  # noqa: BLE001
         logger.warning("subsector_metrics_cache_write_failed", error=str(e))
@@ -202,7 +218,7 @@ async def get_metrics(
     todo: list[str] = []
     try:
         r = await get_redis()
-        cached = await r.mget([f"sub:metrics:v1:{s}" for s in syms]) if syms else []
+        cached = await r.mget([f"sub:metrics:v2:{s}" for s in syms]) if syms else []
         for s, raw in zip(syms, cached):
             if raw:
                 result[s] = json.loads(raw)
