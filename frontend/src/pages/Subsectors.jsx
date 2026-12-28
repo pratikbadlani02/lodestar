@@ -10,6 +10,7 @@ import {
 import EmptyState from '../components/ui/EmptyState'
 import { useSymbolContextMenu } from '../components/ui/ContextMenu'
 import { useSymbol } from '../lib/SymbolContext'
+import { TTL_OPTIONS, getTtl, setTtl, cacheGet, cacheSet, cacheDelete } from '../lib/subsectorCache'
 import { fmtBig, fmtSignedPct, signClass } from '../components/ui/format'
 
 const PERIODS = [
@@ -45,6 +46,15 @@ const fmtPts = (v, d = 1) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFix
 
 function Chg({ v, d = 2 }) {
   return <DataCell value={v} signed percent decimals={d} />
+}
+
+function ageText(ts) {
+  if (!ts) return null
+  const sec = Math.max(0, Date.now() / 1000 - ts)
+  if (sec < 90) return 'just now'
+  if (sec < 5400) return `${Math.round(sec / 60)} min ago`
+  if (sec < 172800) return `${Math.round(sec / 3600)} h ago`
+  return `${Math.round(sec / 86400)} d ago`
 }
 
 function downloadCsv(filename, headers, rows) {
@@ -455,6 +465,8 @@ export default function Subsectors() {
   const setSelected = (v) => patchSp({ sub: v })
   const setSort = (fn) => { const n = fn(sort); patchSp({ sort: n.key, dir: n.dir }) }
 
+  const [ttl, setTtlState] = useState(getTtl)       // how long loaded data is reused (seconds)
+  const changeTtl = (v) => { setTtl(v); setTtlState(v) }
   const [isAdmin, setIsAdmin] = useState(false)
   const [taxonomy, setTaxonomy] = useState(null)
   const [summary, setSummary] = useState(null)
@@ -463,6 +475,7 @@ export default function Subsectors() {
   const [detail, setDetail] = useState(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [earnings, setEarnings] = useState({})        // slug -> {symbol: date}
+  const [earnEpoch, setEarnEpoch] = useState(0)        // bump to re-fetch earnings after a refresh
   const [newSym, setNewSym] = useState('')
   const [busy, setBusy] = useState(false)
   const summaryReq = useRef(0)
@@ -473,31 +486,46 @@ export default function Subsectors() {
     api.getSubsectorTaxonomy().then(setTaxonomy).catch((e) => setSummaryErr(e.message))
   }, [])
 
-  const loadSummary = useCallback(async () => {
+  // Every load goes through the cache first; `force` (the Refresh button) skips it and asks the
+  // server to refetch too. Payloads still loading or with a price error are not cached.
+  const loadSummary = useCallback(async (force = false) => {
+    const key = `sum:${sectorSlug}`
     const id = ++summaryReq.current
+    if (!force) {
+      const hit = cacheGet(key, ttl)
+      if (hit) { setSummary(hit.data); setSummaryErr(null); return }
+    }
     try {
-      const d = await api.getSubsectorSummary(sectorSlug === 'all' ? {} : { sector: sectorSlug })
+      const d = await api.getSubsectorSummary({ ...(sectorSlug === 'all' ? {} : { sector: sectorSlug }), maxAge: ttl, refresh: force })
       if (id === summaryReq.current) { setSummary(d); setSummaryErr(null) }
+      if (!d.fundamentals_pending && !d.price_error) cacheSet(key, d)
     } catch (e) {
       if (id === summaryReq.current) setSummaryErr(e.message)
     }
-  }, [sectorSlug])
+  }, [sectorSlug, ttl])
 
-  useEffect(() => { setSummary(null); loadSummary() }, [loadSummary])
+  useEffect(() => { setSummary(null) }, [sectorSlug])
+  useEffect(() => { loadSummary() }, [loadSummary])
 
-  const loadDetail = useCallback(async (slug = selected) => {
+  const loadDetail = useCallback(async (slug = selected, force = false) => {
     if (!slug) return
+    const key = `det:${slug}`
     const id = ++detailReq.current
+    if (!force) {
+      const hit = cacheGet(key, ttl)
+      if (hit) { setDetail(hit.data); setDetailLoading(false); return }
+    }
     setDetailLoading(true)
     try {
-      const d = await api.getSubsector(slug, sort.key, sort.dir)
+      const d = await api.getSubsector(slug, { maxAge: ttl, refresh: force })
       if (id === detailReq.current) setDetail(d)
+      if (!d.fundamentals_pending && !d.price_error) cacheSet(key, d)
     } catch (e) {
       if (id === detailReq.current) toast.error('Could not load subsector', { description: e.message })
     } finally {
       if (id === detailReq.current) setDetailLoading(false)
     }
-  }, [selected, sort.key, sort.dir])
+  }, [selected, ttl])
 
   // Pick the first subsector when none (or an unknown one) is selected.
   useEffect(() => {
@@ -508,15 +536,43 @@ export default function Subsectors() {
   useEffect(() => { setDetail(null) }, [selected])
   useEffect(() => { loadDetail() }, [loadDetail])
 
+  // Once a sector has fully loaded, quietly fetch the rest of its subsectors so switching between
+  // them is instant. One at a time; the server already holds the prices and fundamentals by now.
+  const summaryPending = summary?.fundamentals_pending || 0
+  useEffect(() => {
+    if (!summary?.subsectors?.length || summaryPending) return
+    let live = true
+    ;(async () => {
+      for (const sub of summary.subsectors) {
+        if (!live) return
+        const key = `det:${sub.slug}`
+        if (cacheGet(key, ttl)) continue
+        try {
+          const d = await api.getSubsector(sub.slug, { maxAge: ttl })
+          if (!d.fundamentals_pending && !d.price_error) cacheSet(key, d)
+        } catch { /* best effort */ }
+        await new Promise((r) => setTimeout(r, 120))
+      }
+    })()
+    return () => { live = false }
+  }, [summary, ttl])
+
   // Earnings dates are slow to look up, so they load after the table, once per subsector.
   useEffect(() => {
     if (!selected || earnings[selected]) return
+    const key = `earn:${selected}`
+    const hit = cacheGet(key, ttl)
+    if (hit) { setEarnings((e) => ({ ...e, [selected]: hit.data })); return }
     let live = true
     api.getSubsectorEarnings(selected)
-      .then((r) => { if (live) setEarnings((e) => ({ ...e, [selected]: Object.fromEntries(r.earnings.map((x) => [x.symbol, x.date])) })) })
+      .then((r) => {
+        const map = Object.fromEntries(r.earnings.map((x) => [x.symbol, x.date]))
+        cacheSet(key, map)
+        if (live) setEarnings((e) => ({ ...e, [selected]: map }))
+      })
       .catch(() => { if (live) setEarnings((e) => ({ ...e, [selected]: {} })) })
     return () => { live = false }
-  }, [selected])
+  }, [selected, earnEpoch])
 
   // Fundamentals fill in on the server in the background; keep asking until done.
   const pending = Math.max(summary?.fundamentals_pending || 0, detail?.fundamentals_pending || 0)
@@ -526,7 +582,28 @@ export default function Subsectors() {
     return () => clearTimeout(t)
   }, [pending, summary, detail])
 
-  function refreshAll() { loadSummary(); loadDetail() }
+  // Refresh = ignore every cached copy and refetch prices from the source.
+  function refreshAll() {
+    cacheDelete('sum:'); cacheDelete('det:'); cacheDelete('earn:')
+    setEarnings({}); setEarnEpoch((n) => n + 1)
+    loadSummary(true); loadDetail(selected, true)
+  }
+  // After editing a list only that list's cached data is stale; the server still has prices.
+  async function reloadAfterEdit() {
+    cacheDelete('sum:'); cacheDelete(`det:${selected}`)
+    await Promise.all([loadDetail(selected), loadSummary()])
+  }
+
+  // Sorting is done here (not on the server) so changing the sort never needs a fetch.
+  const sortedRows = useMemo(() => {
+    if (!detail) return []
+    const { key, dir } = sort
+    const have = detail.constituents.filter((r) => r[key] != null)
+    const lack = detail.constituents.filter((r) => r[key] == null)
+    have.sort((a, b) => (typeof a[key] === 'string' ? a[key].localeCompare(b[key]) : a[key] - b[key]))
+    if (dir === 'desc') have.reverse()
+    return [...have, ...lack]
+  }, [detail, sort.key, sort.dir])
 
   async function addSymbol(e) {
     e.preventDefault()
@@ -537,7 +614,7 @@ export default function Subsectors() {
       const r = await api.addSubsectorSymbols(selected, symbols)
       if (r.skipped?.length) toast.info(`Already in list: ${r.skipped.join(', ')}`)
       setNewSym('')
-      await Promise.all([loadDetail(), loadSummary()])
+      await reloadAfterEdit()
     } catch (err) {
       toast.error('Could not add', { description: err.message })
     } finally { setBusy(false) }
@@ -547,7 +624,7 @@ export default function Subsectors() {
     setBusy(true)
     try {
       await api.removeSubsectorSymbol(selected, sym)
-      await Promise.all([loadDetail(), loadSummary()])
+      await reloadAfterEdit()
     } catch (err) {
       toast.error('Could not remove', { description: err.message })
     } finally { setBusy(false) }
@@ -558,7 +635,7 @@ export default function Subsectors() {
     try {
       const r = await api.restoreSubsectorDefaults(selected)
       toast.success(`Restored ${r.restored.length} default${r.restored.length === 1 ? '' : 's'}`)
-      await Promise.all([loadDetail(), loadSummary()])
+      await reloadAfterEdit()
     } catch (err) {
       toast.error('Could not restore', { description: err.message })
     } finally { setBusy(false) }
@@ -680,6 +757,15 @@ export default function Subsectors() {
         subtitle="Subsector watchlists per sector — compare performance, size, valuation, breadth and growth"
         actions={
           <>
+            {ageText(detail?.data_ts ?? summary?.data_ts) && (
+              <span className="hidden md:inline text-2xs text-ink-4" title="Age of the oldest figure on this page; cached data is reused until it passes the cache time">
+                Data from {ageText(detail?.data_ts ?? summary?.data_ts)}
+              </span>
+            )}
+            <Select value={ttl} onChange={(e) => changeTtl(Number(e.target.value))} className="!py-1.5 !text-xs max-w-[150px]"
+              title="How long loaded prices and fundamentals are reused before being fetched again. Refresh always refetches.">
+              {TTL_OPTIONS.map(([sec, label]) => <option key={sec} value={sec}>Cache: {label}</option>)}
+            </Select>
             <IconButton icon={Link2} label="Copy link to this view" onClick={copyLink} />
             <Button icon={RefreshCw} onClick={refreshAll}>Refresh</Button>
           </>
@@ -785,7 +871,7 @@ export default function Subsectors() {
             </div>
             <DataTable
               columns={detailCols}
-              rows={detail.constituents}
+              rows={sortedRows}
               sortField={sort.key}
               sortDir={sort.dir}
               onSort={(key) => setSort((s) => s.key === key

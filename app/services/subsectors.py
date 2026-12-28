@@ -16,6 +16,7 @@ import asyncio
 import json
 import math
 import statistics
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -27,8 +28,14 @@ from app.services.subsector_taxonomy import NON_USD_REPORTERS, SYMBOL_NAMES
 
 logger = get_logger(__name__)
 
-TTL_PERF = 60 * 5
-TTL_METRICS = 60 * 60 * 6
+# Cache model: entries are kept in Redis for up to STORE_TTL with a ``_ts`` (epoch seconds) and each
+# request says how old an entry may be (``max_age``) — so the user can pick 5 minutes or 7 days
+# without anything being evicted early, and an expired entry still serves as a fallback when the
+# upstream feed is down.
+STORE_TTL = 60 * 60 * 24 * 7
+DEFAULT_MAX_AGE = 60 * 60 * 24       # default freshness the user gets: 24 hours
+MIN_MAX_AGE = 0                      # 0 = force a refetch
+MAX_MAX_AGE = STORE_TTL
 TTL_METRICS_EMPTY = 60 * 10          # negative cache: bad ticker / provider hiccup
 METRICS_BUDGET_S = 8.0                # how long a request waits for fundamentals
 BARS_BATCH = 100
@@ -107,23 +114,31 @@ def _performance_from_bars(bars: list[dict]) -> dict[str, Any]:
     return out
 
 
-async def get_performance(symbols: list[str]) -> tuple[dict[str, dict], str | None]:
+async def get_performance(
+    symbols: list[str], max_age: int = DEFAULT_MAX_AGE,
+) -> tuple[dict[str, dict], str | None]:
     """{symbol: performance dict}, plus an error string if the price feed failed.
 
-    Per-symbol results are cached for 5 minutes; only cache misses hit Alpaca.
+    A cached entry is used while it is younger than ``max_age`` seconds; only the rest hit
+    Alpaca. If Alpaca fails, expired entries are served instead of nothing.
     """
+    now = time.time()
     syms = sorted({s.upper() for s in symbols})
     result: dict[str, dict] = {}
+    stale: dict[str, dict] = {}
     missing: list[str] = []
     r = None
     try:
         r = await get_redis()
-        cached = await r.mget([f"sub:perf:v2:{s}" for s in syms]) if syms else []
+        cached = await r.mget([f"sub:perf:v3:{s}" for s in syms]) if syms else []
         for s, raw in zip(syms, cached):
-            if raw:
-                result[s] = json.loads(raw)
+            entry = json.loads(raw) if raw else None
+            if entry and now - entry.get("_ts", 0) <= max_age:
+                result[s] = entry
             else:
                 missing.append(s)
+                if entry:
+                    stale[s] = entry
     except Exception as e:  # noqa: BLE001 — cache is optional
         logger.warning("subsector_perf_cache_read_failed", error=str(e))
         missing = [s for s in syms if s not in result]
@@ -139,18 +154,28 @@ async def get_performance(symbols: list[str]) -> tuple[dict[str, dict], str | No
             except AlpacaError as e:
                 error = f"price feed error: {e}"[:300]
                 logger.warning("subsector_perf_failed", error=str(e))
+                for s in chunk:                      # serve expired data rather than blanks
+                    if s in stale:
+                        result[s] = stale[s]
                 continue
+            ts = time.time()
             for s in chunk:
-                result[s] = _performance_from_bars(bars.get(s) or [])
+                result[s] = {**_performance_from_bars(bars.get(s) or []), "_ts": ts}
             if r is not None:
                 try:
                     pipe = r.pipeline()
                     for s in chunk:
-                        pipe.set(f"sub:perf:v2:{s}", json.dumps(result[s]), ex=TTL_PERF)
+                        pipe.set(f"sub:perf:v3:{s}", json.dumps(result[s]), ex=STORE_TTL)
                     await pipe.execute()
                 except Exception as e:  # noqa: BLE001
                     logger.warning("subsector_perf_cache_write_failed", error=str(e))
     return result, error
+
+
+def oldest_ts(*dicts: dict[str, dict]) -> float | None:
+    """Age of the stalest cached figure behind a response (epoch seconds), for the UI."""
+    stamps = [v["_ts"] for d in dicts for v in d.values() if isinstance(v, dict) and v.get("_ts")]
+    return min(stamps) if stamps else None
 
 
 # ── Fundamentals (market cap, valuation, growth) ─────────────────
@@ -204,12 +229,12 @@ async def _load_metrics(sym: str) -> dict[str, Any] | None:
         except Exception as e:  # noqa: BLE001 — never let one symbol sink the batch
             logger.warning("subsector_metrics_failed", symbol=sym, error=str(e))
             return None
-    metrics = _reduce_profile(sym, profile)
+    metrics = {**_reduce_profile(sym, profile), "_ts": time.time()}
     has_data = metrics["market_cap"] is not None or metrics["pe"] is not None
     try:
         r = await get_redis()
-        await r.set(f"sub:metrics:v3:{sym}", json.dumps(metrics),
-                    ex=TTL_METRICS if has_data else TTL_METRICS_EMPTY)
+        await r.set(f"sub:metrics:v4:{sym}", json.dumps(metrics),
+                    ex=STORE_TTL if has_data else TTL_METRICS_EMPTY)
     except Exception as e:  # noqa: BLE001
         logger.warning("subsector_metrics_cache_write_failed", error=str(e))
     return metrics
@@ -226,20 +251,24 @@ def _start(sym: str) -> asyncio.Task:
 
 
 async def get_metrics(
-    symbols: list[str], budget_s: float = METRICS_BUDGET_S,
+    symbols: list[str], budget_s: float = METRICS_BUDGET_S, max_age: int = DEFAULT_MAX_AGE,
 ) -> tuple[dict[str, dict], int]:
-    """{symbol: metrics} for what is cached or arrives within ``budget_s``,
-    and how many symbols are still loading in the background."""
+    """{symbol: metrics} for what is cached (younger than ``max_age``) or arrives within
+    ``budget_s``, and how many symbols are still loading in the background.
+
+    An expired entry is returned meanwhile as a placeholder, so a refresh never blanks the page."""
+    now = time.time()
     syms = sorted({s.upper() for s in symbols})
     result: dict[str, dict] = {}
     todo: list[str] = []
     try:
         r = await get_redis()
-        cached = await r.mget([f"sub:metrics:v3:{s}" for s in syms]) if syms else []
+        cached = await r.mget([f"sub:metrics:v4:{s}" for s in syms]) if syms else []
         for s, raw in zip(syms, cached):
-            if raw:
-                result[s] = json.loads(raw)
-            else:
+            entry = json.loads(raw) if raw else None
+            if entry:
+                result[s] = entry                       # fresh, or a placeholder if expired
+            if not entry or now - entry.get("_ts", 0) > max_age:
                 todo.append(s)
     except Exception as e:  # noqa: BLE001
         logger.warning("subsector_metrics_cache_read_failed", error=str(e))

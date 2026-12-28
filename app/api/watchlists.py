@@ -171,7 +171,7 @@ async def _overview_for(db: AsyncSession, symbols: list[str]) -> dict:
 
     syms = [s.upper() for s in symbols]
     us = [s for s in syms if detect_market(s) == Market.US]
-    perf, perf_error = await svc.get_performance(us)
+    perf, perf_error = await svc.get_performance(us, max_age=300)   # a watchlist wants near-live prices
     metrics, pending = await svc.get_metrics(us, budget_s=5.0)
     rows = {r["symbol"]: r for r in svc.build_rows(us, perf, metrics)}
 

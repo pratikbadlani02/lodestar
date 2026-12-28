@@ -64,8 +64,18 @@ async def _load_sectors(db: AsyncSession) -> list[Sector]:
     return list(res.scalars().unique().all())
 
 
-def _feed_meta(perf_error: str | None, pending: int) -> dict:
-    return {"price_error": perf_error, "fundamentals_pending": pending}
+def _feed_meta(perf_error: str | None, pending: int, data_ts: float | None = None, max_age: int | None = None) -> dict:
+    # data_ts: epoch seconds of the stalest cached figure used, so the page can say "data from 3h ago".
+    return {"price_error": perf_error, "fundamentals_pending": pending, "data_ts": data_ts, "max_age": max_age}
+
+
+def _age(max_age: int, refresh: bool) -> int:
+    """How old cached prices may be: the caller's choice, or 0 to force a refetch."""
+    return 0 if refresh else max_age
+
+
+MAX_AGE_Q = Query(default=svc.DEFAULT_MAX_AGE, ge=60, le=svc.MAX_MAX_AGE,
+                  description="How old (seconds) cached prices/fundamentals may be; default 24h, max 7d")
 
 
 # ── Taxonomy ─────────────────────────────────────────────────────
@@ -93,6 +103,8 @@ async def taxonomy(
 async def summary(
     sector: str | None = Query(default=None, description="Sector slug; omit for every sector"),
     subsectors: str | None = Query(default=None, description="Comma-separated subsector slugs (overrides sector)"),
+    max_age: int = MAX_AGE_Q,
+    refresh: bool = Query(default=False, description="Ignore the cache and refetch"),
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(get_current_user),
 ) -> dict:
@@ -114,8 +126,9 @@ async def summary(
         raise HTTPException(status_code=404, detail="Sector not found")
 
     all_syms = sorted({m.symbol for _sec, sub in chosen for m in sub.members})
-    perf, perf_error = await svc.get_performance([*all_syms, svc.BENCHMARK])
-    metrics, pending = await svc.get_metrics(all_syms)
+    # Refresh refetches prices; fundamentals move slowly and are slow to fetch, so they keep max_age.
+    perf, perf_error = await svc.get_performance([*all_syms, svc.BENCHMARK], max_age=_age(max_age, refresh))
+    metrics, pending = await svc.get_metrics(all_syms, max_age=max_age)
     bench = perf.get(svc.BENCHMARK) or {}
     bench_perf = {k: bench.get(f"change_{k}") for k in svc.PERIODS}
 
@@ -134,7 +147,7 @@ async def summary(
         "subsectors": out,
         "benchmark": {"symbol": svc.BENCHMARK, "performance": bench_perf},
         "as_of": as_of,
-        **_feed_meta(perf_error, pending),
+        **_feed_meta(perf_error, pending, svc.oldest_ts(perf, metrics), max_age),
     }
 
 
@@ -144,6 +157,8 @@ async def get_subsector(
     slug: str,
     sort: str = Query(default="market_cap", description="symbol | price | market_cap | change_1d|1w|1m|3m|ytd | pe | fwd_pe | ps | ev_ebitda | rev_growth | eps_growth | gross_margin | op_margin"),
     order: str = Query(default="desc", pattern="^(asc|desc)$"),
+    max_age: int = MAX_AGE_Q,
+    refresh: bool = Query(default=False, description="Ignore the cache and refetch"),
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(get_current_user),
 ) -> dict:
@@ -153,8 +168,8 @@ async def get_subsector(
         raise HTTPException(status_code=400, detail=f"sort must be one of {sorted(svc.SORT_FIELDS)}")
     sub = await _load_subsector(db, slug)
     syms = [m.symbol for m in sub.members]
-    perf, perf_error = await svc.get_performance([*syms, svc.BENCHMARK])
-    metrics, pending = await svc.get_metrics(syms)
+    perf, perf_error = await svc.get_performance([*syms, svc.BENCHMARK], max_age=_age(max_age, refresh))
+    metrics, pending = await svc.get_metrics(syms, max_age=max_age)
     rows = svc.build_rows(syms, perf, metrics)
     defaults = set(default_symbols(sub.slug))
     for r in rows:
@@ -171,7 +186,7 @@ async def get_subsector(
             "spark": svc.index_series(syms, perf),
         },
         "removed_defaults": sorted(defaults - set(syms)),
-        **_feed_meta(perf_error, pending),
+        **_feed_meta(perf_error, pending, svc.oldest_ts(perf, metrics), max_age),
     }
 
 

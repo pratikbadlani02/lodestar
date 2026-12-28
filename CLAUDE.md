@@ -180,6 +180,12 @@ from `fundamentals.get_profile` (Yahoo, Finnhub fallback), cached in Redis and l
 responses carry `fundamentals_pending` and the page polls until it reaches 0. Finnhub's fallback has no
 EBITDA, so EV/EBITDA (and anything Yahoo-only) is blank on Render until Yahoo is reachable.
 
+Caching: Redis entries (`sub:perf:v3:*`, `sub:metrics:v4:*`) hold a `_ts` and live 7 days; each request passes
+`max_age` (default 24h, 60s–7d) saying how old they may be, and `refresh=true` refetches prices. Expired entries
+still serve if the price feed is down. The page keeps the same window client-side (`lib/subsectorCache.js`,
+localStorage, user-selectable 5 min–7 days, default 24h), sorts client-side, and prefetches a sector's other
+subsectors so switching is instant. Watchlist overview uses 5-minute prices.
+
 Taxonomy changes: `subsector_taxonomy.py` is versioned (`VERSIONS` = migration numbers): each subsector has
 `since` (the version that created it) and `adds[version]` (names added later), and `seed_symbols(sub, upto)`
 returns the list as of a version. Migration `0007` seeded the original, `0008` the emerging-tech themes plus

@@ -115,15 +115,22 @@ export const api = {
 
   // ── Subsector watchlists (shared; writes are admin-only) ───────
   getSubsectorTaxonomy: () => request('GET', '/subsectors/taxonomy'),
-  getSubsectorSummary: ({ sector, subsectors } = {}) => {
+  getSubsectorSummary: ({ sector, subsectors, maxAge, refresh } = {}) => {
     const p = new URLSearchParams()
     if (sector) p.set('sector', sector)
     if (subsectors) p.set('subsectors', subsectors)
+    if (maxAge) p.set('max_age', maxAge)
+    if (refresh) p.set('refresh', 'true')
     const q = p.toString()
     return request('GET', `/subsectors/summary${q ? `?${q}` : ''}`)
   },
-  getSubsector: (slug, sort = 'market_cap', order = 'desc') =>
-    request('GET', `/subsectors/${slug}?sort=${sort}&order=${order}`),
+  getSubsector: (slug, { maxAge, refresh } = {}) => {
+    const p = new URLSearchParams()
+    if (maxAge) p.set('max_age', maxAge)
+    if (refresh) p.set('refresh', 'true')
+    const q = p.toString()
+    return request('GET', `/subsectors/${slug}${q ? `?${q}` : ''}`)
+  },
   getSubsectorEarnings: (slug) => request('GET', `/subsectors/${slug}/earnings`),
   addSubsectorSymbols: (slug, symbols) => request('POST', `/subsectors/${slug}/symbols`, { symbols }),
   removeSubsectorSymbol: (slug, symbol) => request('DELETE', `/subsectors/${slug}/symbols/${encodeURIComponent(symbol)}`),
