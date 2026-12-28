@@ -186,6 +186,14 @@ still serve if the price feed is down. The page keeps the same window client-sid
 localStorage, user-selectable 5 min–7 days, default 24h), sorts client-side, and prefetches a sector's other
 subsectors so switching is instant. Watchlist overview uses 5-minute prices.
 
+Stock placement and lookup: `services/classify.py` maps a profile's industry (Yahoo or Finnhub wording) to a
+subsector — high confidence on an industry match, "low" when only the sector is known, "none" when there is no
+data (it never guesses). `POST /api/subsectors/stocks` (admin) adds stocks and, with `auto`, puts each in its
+correct subsector even if the user was viewing another; unplaceable ones come back in `needs_choice`.
+`GET /api/subsectors/stock/{symbol}` returns the company card (profile, analyst consensus/targets, stats, current
+subsectors, suggestion) that powers the hover card (`components/StockCard.jsx`, also on Watchlists) and the
+"Search a stock" panel. Check rules with `python scripts/check_classify.py` (offline).
+
 Taxonomy changes: `subsector_taxonomy.py` is versioned (`VERSIONS` = migration numbers): each subsector has
 `since` (the version that created it) and `adds[version]` (names added later), and `seed_symbols(sub, upto)`
 returns the list as of a version. Migration `0007` seeded the original, `0008` the emerging-tech themes plus

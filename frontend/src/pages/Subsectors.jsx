@@ -8,6 +8,8 @@ import {
   Pill, TabStrip, DataTable, DataCell, Alert, SkeletonRows, Sparkline,
 } from '../components/ui/primitives'
 import EmptyState from '../components/ui/EmptyState'
+import StockLookup from '../components/StockLookup'
+import { StockHover } from '../components/StockCard'
 import { useSymbolContextMenu } from '../components/ui/ContextMenu'
 import { useSymbol } from '../lib/SymbolContext'
 import { TTL_OPTIONS, getTtl, setTtl, cacheGet, cacheSet, cacheDelete } from '../lib/subsectorCache'
@@ -477,6 +479,8 @@ export default function Subsectors() {
   const [earnings, setEarnings] = useState({})        // slug -> {symbol: date}
   const [earnEpoch, setEarnEpoch] = useState(0)        // bump to re-fetch earnings after a refresh
   const [newSym, setNewSym] = useState('')
+  const [autoPlace, setAutoPlace] = useState(() => localStorage.getItem('quant_sub_autoplace') !== '0')
+  const changeAutoPlace = (v) => { setAutoPlace(v); try { localStorage.setItem('quant_sub_autoplace', v ? '1' : '0') } catch { /* ignore */ } }
   const [busy, setBusy] = useState(false)
   const summaryReq = useRef(0)
   const detailReq = useRef(0)
@@ -607,17 +611,34 @@ export default function Subsectors() {
 
   async function addSymbol(e) {
     e.preventDefault()
-    const symbols = newSym.split(/[\s,]+/).map((s) => s.trim().toUpperCase()).filter(Boolean)
+    const symbols = newSym.split(/[\s,]+/).map((x) => x.trim().toUpperCase()).filter(Boolean)
     if (!symbols.length) return
     setBusy(true)
     try {
-      const r = await api.addSubsectorSymbols(selected, symbols)
-      if (r.skipped?.length) toast.info(`Already in list: ${r.skipped.join(', ')}`)
+      // The server works out each stock's correct subsector (when "auto-place" is on) and
+      // tells us where it went.
+      const r = await api.placeStocks({ symbols, target: selected, auto: autoPlace })
+      for (const p of r.placed) {
+        toast.success(`${p.symbol} → ${p.subsector}`, { description: p.moved ? `Moved to its correct subsector (${p.reason})` : undefined })
+      }
+      for (const k of r.skipped) toast.info(`${k.symbol}: ${k.reason}`)
+      for (const n of r.needs_choice) {
+        toast.warn(`${n.symbol} is a ${n.sector_name || 'different-sector'} stock`, { description: 'Use Search a stock above to pick its subsector.' })
+      }
       setNewSym('')
-      await reloadAfterEdit()
+      afterPlacement(r.placed)
     } catch (err) {
       toast.error('Could not add', { description: err.message })
     } finally { setBusy(false) }
+  }
+
+  // Refresh taxonomy + caches after stocks were added, and jump to where a stock landed.
+  async function afterPlacement(placed) {
+    cacheDelete('sum:'); cacheDelete('det:')
+    api.getSubsectorTaxonomy().then(setTaxonomy).catch(() => {})
+    const moved = placed.find((p) => p.slug !== selected)
+    if (moved) patchSp({ sector: sectorSlug === 'all' ? 'all' : moved.sector, sub: moved.slug })
+    else await Promise.all([loadDetail(selected), loadSummary()])
   }
 
   async function removeSymbol(sym) {
@@ -697,9 +718,11 @@ export default function Subsectors() {
     { key: 'symbol', label: 'Symbol', sortable: true,
       render: (r) => (
         <div className="flex items-center gap-2" onContextMenu={(e) => ctx.onContextMenu(e, r.symbol)}>
-          <button onClick={() => openSymbol(r.symbol)}
-            className="font-mono font-semibold text-ink-1 hover:text-accent transition">{r.symbol}</button>
-          <span className="text-2xs text-ink-4 truncate max-w-[150px]">{r.name}</span>
+          <StockHover symbol={r.symbol} className="inline-flex items-center gap-2">
+            <button onClick={() => openSymbol(r.symbol)}
+              className="font-mono font-semibold text-ink-1 hover:text-accent transition">{r.symbol}</button>
+            <span className="text-2xs text-ink-4 truncate max-w-[150px]">{r.name}</span>
+          </StockHover>
           {!r.is_default && <Pill variant="info">added</Pill>}
           {r.reporting_currency && (
             <span title={`Reports in ${r.reporting_currency}. Market cap, P/S and EV/EBITDA are hidden when the data source can't give them in USD.`}>
@@ -771,6 +794,10 @@ export default function Subsectors() {
           </>
         }
       />
+
+      <StockLookup taxonomy={taxonomy} isAdmin={isAdmin} current={selected}
+        onOpen={(sec, sub) => patchSp({ sector: sec, sub })}
+        onAdded={afterPlacement} />
 
       <div className="overflow-x-auto mb-4 [&_button]:whitespace-nowrap">
         <TabStrip tabs={tabs} active={sectorSlug} onChange={setSectorSlug} />
@@ -865,6 +892,10 @@ export default function Subsectors() {
                 <form onSubmit={addSymbol} className="flex items-center gap-1.5">
                   <Input mono placeholder="Add ticker(s)" value={newSym}
                     onChange={(e) => setNewSym(e.target.value)} className="!py-1.5 !text-xs w-36" />
+                  <label className="flex items-center gap-1 text-2xs text-ink-3 cursor-pointer select-none"
+                    title="Put each stock in the subsector it really belongs to (judged from its industry), even if you are viewing a different one">
+                    <input type="checkbox" checked={autoPlace} onChange={(e) => changeAutoPlace(e.target.checked)} /> Auto-place
+                  </label>
                   <Button size="sm" variant="primary" icon={Plus} type="submit" disabled={busy || !newSym.trim()}>Add</Button>
                 </form>
               )}

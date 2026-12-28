@@ -11,6 +11,7 @@ import {
   Input, Textarea, Select, FormField, Alert, SkeletonRows,
 } from '../components/ui/primitives'
 import EmptyState from '../components/ui/EmptyState'
+import { StockHover } from '../components/StockCard'
 import { activeCurrency, fmtBig, fmtSignedPct, signClass } from '../components/ui/format'
 
 function fmtPrice(n) {
@@ -251,10 +252,12 @@ export default function Watchlists() {
     render: (r) => (
       <div className="flex items-center gap-1.5">
         {canDrag && <GripVertical size={12} className="text-ink-5 cursor-grab shrink-0" />}
-        <button onClick={() => navigate(`/analysis/${r.symbol}`)}
-          className="font-mono font-semibold text-ink-1 hover:text-accent flex items-center gap-1 transition">
-          {r.symbol} <BarChart2 size={11} className="opacity-40" />
-        </button>
+        <StockHover symbol={r.symbol}>
+          <button onClick={() => navigate(`/analysis/${r.symbol}`)}
+            className="font-mono font-semibold text-ink-1 hover:text-accent flex items-center gap-1 transition">
+            {r.symbol} <BarChart2 size={11} className="opacity-40" />
+          </button>
+        </StockHover>
         {r.name && <span className="text-2xs text-ink-4 truncate max-w-[130px]">{r.name}</span>}
         {r.reporting_currency && (
           <span title={`Reports in ${r.reporting_currency}; market cap, P/S and EV/EBITDA are hidden when they can't be given in USD.`}>

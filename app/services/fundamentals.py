@@ -157,7 +157,10 @@ async def get_profile(symbol: str, full: bool = True) -> dict[str, Any]:
 
     data = await _cached(
         f"fund:profile:{sym}", TTL_PROFILE, loader,
-        cache_if=lambda d: bool(d.get("shortName") or d.get("marketCap") or d.get("trailingPE")),
+        # Yahoo sometimes answers with only a name and market cap (no sector/industry) when it is
+        # rate-limiting; don't keep that thin payload for a day — stock placement needs the industry.
+        cache_if=lambda d: bool(d.get("shortName") or d.get("marketCap") or d.get("trailingPE"))
+        and bool(d.get("sector") or d.get("industry") or d.get("quoteType") not in (None, "EQUITY")),
     )
     # Yahoo blocked / empty -> key stats from Finnhub (free tier).
     if data.get("shortName") or data.get("marketCap"):

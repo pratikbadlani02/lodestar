@@ -4,6 +4,7 @@ Subsector watchlists are shared (one set for the whole app), seeded from
 ``app/services/subsector_taxonomy.py`` by migration 0007.
 Reads: any logged-in user.  Writes (edit constituents): admin only.
 """
+import asyncio
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -19,7 +20,9 @@ from app.core.models import Sector, Subsector, SubsectorSymbol
 from app.core.security import get_current_user, require_admin
 from app.services import subsectors as svc
 from app.services.audit import audit
-from app.services.subsector_taxonomy import default_symbols
+from app.services import stock_card
+from app.services.classify import classify
+from app.services.subsector_taxonomy import SYMBOL_NAMES, default_symbols
 
 router = APIRouter(prefix="/subsectors", tags=["Subsectors"])
 
@@ -28,6 +31,14 @@ _TICKER = re.compile(r"^[A-Z]{1,5}([.-][A-Z])?$")
 
 class AddSymbols(BaseModel):
     symbols: list[str] = Field(..., min_length=1, max_length=50)
+
+
+class PlaceStocks(BaseModel):
+    """Add stocks and let the app put each in its correct subsector."""
+    symbols: list[str] = Field(..., min_length=1, max_length=10)
+    target: str | None = Field(default=None, description="Subsector the user was looking at / chose")
+    auto: bool = Field(default=True, description="Move a stock to its correct subsector when sure; "
+                                                 "false = put everything in `target`")
 
 
 # ── Helpers ──────────────────────────────────────────────────────
@@ -86,7 +97,7 @@ async def taxonomy(
 ) -> dict:
     """Sector → (industry group) → subsector tree with symbol counts."""
     sectors = await _load_sectors(db)
-    return {"sectors": [
+    return {"names": SYMBOL_NAMES, "sectors": [
         {
             "slug": sec.slug, "name": sec.name,
             "subsectors": [
@@ -96,6 +107,106 @@ async def taxonomy(
         }
         for sec in sectors
     ]}
+
+
+async def _memberships(db: AsyncSession, symbol: str) -> list[dict]:
+    res = await db.execute(
+        select(Subsector.slug, Subsector.name, Sector.slug, Sector.name)
+        .join(SubsectorSymbol, SubsectorSymbol.subsector_id == Subsector.id)
+        .join(Sector, Sector.id == Subsector.sector_id)
+        .where(SubsectorSymbol.symbol == symbol)
+        .order_by(Sector.sort_order, Subsector.sort_order)
+    )
+    return [{"slug": a, "name": b, "sector": c, "sector_name": d} for a, b, c, d in res.all()]
+
+
+@router.get("/stock/{symbol}")
+async def stock(
+    symbol: str,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(get_current_user),
+) -> dict:
+    """Company snapshot for hover cards and the search panel: profile, analyst consensus and
+    targets, key stats, the subsectors it is in, and where it *would* belong if it is in none."""
+    sym = symbol.strip().upper()
+    if not _TICKER.match(sym) or detect_market(sym) != Market.US:
+        raise HTTPException(status_code=400, detail=f"'{symbol}' is not a valid US ticker")
+    card = await stock_card.get_card(sym)
+    profile = card.pop("_profile")
+    suggestion = classify(profile)
+    if not (card["name"] or card["price"] or card["sector"]):
+        raise HTTPException(status_code=404, detail=f"No data found for {sym}")
+    return {**card, "memberships": await _memberships(db, sym), "suggestion": suggestion}
+
+
+@router.post("/stocks", status_code=201)
+async def place_stocks(
+    payload: PlaceStocks,
+    db: AsyncSession = Depends(get_db),
+    admin: str = Depends(require_admin),
+) -> dict:
+    """Add stocks, putting each in its correct subsector.
+
+    With ``auto`` (default) a stock whose industry clearly maps to a subsector goes there even if
+    the user was looking at another one; otherwise it goes to ``target``. A stock whose sector
+    contradicts ``target`` and that cannot be placed precisely is returned in ``needs_choice``
+    instead of being dumped in the wrong place.
+    """
+    res = await db.execute(
+        select(Subsector).options(selectinload(Subsector.members), selectinload(Subsector.sector))
+    )
+    subs = {sub.slug: sub for sub in res.scalars().unique().all()}
+    target = subs.get(payload.target) if payload.target else None
+    if payload.target and not target:
+        raise HTTPException(status_code=404, detail="Subsector not found")
+
+    placed, skipped, needs_choice = [], [], []
+    for raw in dict.fromkeys(s.strip().upper() for s in payload.symbols if s.strip()):
+        if not _TICKER.match(raw) or detect_market(raw) != Market.US:
+            skipped.append({"symbol": raw, "reason": "not a valid US ticker"})
+            continue
+        profile: dict = {}
+        for attempt in range(2):            # providers rate-limit; one quick retry is worth it
+            try:
+                profile = await stock_card.fund.get_profile(raw, full=True)
+            except Exception:  # noqa: BLE001
+                profile = {}
+            if profile.get("industry") or profile.get("sector"):
+                break
+            await asyncio.sleep(1.0)
+        verdict = classify(profile)
+        dest, reason = None, ""
+        if payload.auto and verdict["confidence"] == "none":
+            # No industry data at all (provider down or unknown ticker): do not guess a category.
+            needs_choice.append({"symbol": raw, "sector": None, "sector_name": None,
+                                 "reason": "could not look up its industry — choose a subsector yourself"})
+            continue
+        if payload.auto and verdict["confidence"] == "high" and verdict["subsector"] in subs:
+            dest, reason = subs[verdict["subsector"]], verdict["reason"]
+        elif target:
+            mismatch = verdict["sector"] and verdict["sector"] != target.sector.slug and verdict["confidence"] != "none"
+            if payload.auto and mismatch:
+                needs_choice.append({"symbol": raw, "sector": verdict["sector"], "sector_name": verdict["sector_name"],
+                                     "reason": verdict["reason"]})
+                continue
+            dest, reason = target, "chosen subsector" if not payload.auto else "no more specific match"
+        elif verdict["subsector"] in subs:
+            dest, reason = subs[verdict["subsector"]], verdict["reason"]
+        else:
+            needs_choice.append({"symbol": raw, "sector": verdict["sector"], "sector_name": verdict["sector_name"],
+                                 "reason": verdict["reason"]})
+            continue
+        if any(m.symbol == raw for m in dest.members):
+            skipped.append({"symbol": raw, "reason": f"already in {dest.name}"})
+            continue
+        db.add(SubsectorSymbol(subsector_id=dest.id, symbol=raw, added_by=admin))
+        placed.append({"symbol": raw, "slug": dest.slug, "subsector": dest.name, "sector": dest.sector.slug,
+                       "reason": reason, "moved": bool(target and dest.slug != target.slug)})
+    await db.flush()
+    if placed:
+        await audit(db, admin, "subsector.place_stocks", resource=payload.target,
+                    details={"placed": [(p["symbol"], p["slug"]) for p in placed]})
+    return {"placed": placed, "skipped": skipped, "needs_choice": needs_choice}
 
 
 # ── Per-subsector summary (performance + valuation/growth medians) ──
