@@ -8,6 +8,7 @@ import {
   Input, Select, Textarea, FormField, Alert, Pill, SkeletonRows, Stat, StatGrid,
 } from '../components/ui/primitives'
 import EmptyState from '../components/ui/EmptyState'
+import Term from '../components/Term'
 
 export default function Optimizer() {
   const [runs, setRuns] = useState([])
@@ -25,7 +26,7 @@ export default function Optimizer() {
       <PageHeader
         icon={Sparkles}
         title="Parameter Optimizer"
-        subtitle="Find best parameters by walk-forward backtesting"
+        subtitle={<>Find best parameters by walk-forward backtesting. Beware of <Term id="overfit">overfitting</Term>.</>}
         actions={
           <Button variant="primary" icon={Plus} onClick={() => setShow(true)}>
             New Optimizer Run
@@ -52,7 +53,7 @@ export default function Optimizer() {
                   <th className="text-left">Name</th>
                   <th className="text-left">Strategy</th>
                   <th className="text-left">Symbols</th>
-                  <th className="text-right">Best Sharpe</th>
+                  <th className="text-right"><Term id="sharpe">Best Sharpe</Term></th>
                   <th className="text-left">Best Params</th>
                   <th className="text-left">Status</th>
                 </tr>
@@ -314,7 +315,7 @@ export function OptimizerDetail() {
                 <BestParamsTable params={run.best_params} />
               </Card>
               <StatGrid cols={2} className="lg:col-span-1">
-                <Stat label="Best Sharpe" value={run.best_sharpe?.toFixed(4) ?? '—'} variant="up" big />
+                <Stat label="Best Sharpe" term="sharpe" value={run.best_sharpe?.toFixed(4) ?? '—'} variant="up" big />
                 <Stat label="Combinations" value={run.results?.length ?? 0} big />
               </StatGrid>
             </div>
@@ -339,7 +340,7 @@ export function OptimizerDetail() {
                     <tr>
                       <th className="text-left">Params</th>
                       <th className="text-right">Return %</th>
-                      <th className="text-right">Sharpe</th>
+                      <th className="text-right"><Term id="sharpe">Sharpe</Term></th>
                       <th className="text-right">Trades</th>
                       <th></th>
                     </tr>

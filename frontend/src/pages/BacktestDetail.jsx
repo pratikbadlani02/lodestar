@@ -9,6 +9,7 @@ import {
   Stat, StatGrid, Alert, StatusBadge, SkeletonRows,
 } from '../components/ui/primitives'
 import { currencySymbolOf } from '../lib/MarketContext'
+import Term from '../components/Term'
 
 // "2 bps slippage · $1 + 0.05% commission" from the backtest's own params; the
 // server's defaults (2 bps, no commission) apply to anything not set.
@@ -68,14 +69,14 @@ export default function BacktestDetail() {
               variant={Number(bt.total_return_pct) >= 0 ? 'up' : 'down'}
               big
             />
-            <Stat label="Sharpe" value={bt.sharpe_ratio !== null ? Number(bt.sharpe_ratio).toFixed(2) : '—'} big />
+            <Stat label="Sharpe" term="sharpe" value={bt.sharpe_ratio !== null ? Number(bt.sharpe_ratio).toFixed(2) : '—'} big />
             <Stat
-              label="Max Drawdown"
+              label="Max Drawdown" term="maxdrawdown"
               value={bt.max_drawdown_pct !== null ? `-${Number(bt.max_drawdown_pct).toFixed(2)}%` : '—'}
               variant="down"
               big
             />
-            <Stat label="Win Rate" value={bt.win_rate_pct !== null ? `${Number(bt.win_rate_pct).toFixed(1)}%` : '—'} big />
+            <Stat label="Win Rate" term="winrate" value={bt.win_rate_pct !== null ? `${Number(bt.win_rate_pct).toFixed(1)}%` : '—'} big />
             <Stat
               label="Trading Costs"
               value={bt.total_costs != null ? `${ccy}${Number(bt.total_costs).toLocaleString(undefined, { maximumFractionDigits: 0 })}` : '—'}

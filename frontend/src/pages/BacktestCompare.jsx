@@ -8,6 +8,7 @@ import {
   PageShell, PageHeader, Card, SectionHeader, FormField, Select,
 } from '../components/ui/primitives'
 import EmptyState from '../components/ui/EmptyState'
+import Term from '../components/Term'
 
 export default function BacktestCompare() {
   const [params, setParams] = useSearchParams()
@@ -74,9 +75,9 @@ export default function BacktestCompare() {
         <div className="space-y-3">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
             <CompareMetric label="Total Return" a={Number(a.total_return_pct)} b={Number(b.total_return_pct)} suffix="%" />
-            <CompareMetric label="Sharpe" a={Number(a.sharpe_ratio)} b={Number(b.sharpe_ratio)} />
-            <CompareMetric label="Max Drawdown" a={-Number(a.max_drawdown_pct)} b={-Number(b.max_drawdown_pct)} suffix="%" />
-            <CompareMetric label="Win Rate" a={Number(a.win_rate_pct)} b={Number(b.win_rate_pct)} suffix="%" />
+            <CompareMetric term="sharpe" label="Sharpe" a={Number(a.sharpe_ratio)} b={Number(b.sharpe_ratio)} />
+            <CompareMetric term="maxdrawdown" label="Max Drawdown" a={-Number(a.max_drawdown_pct)} b={-Number(b.max_drawdown_pct)} suffix="%" />
+            <CompareMetric term="winrate" label="Win Rate" a={Number(a.win_rate_pct)} b={Number(b.win_rate_pct)} suffix="%" />
           </div>
 
           <Card>
@@ -109,11 +110,11 @@ export default function BacktestCompare() {
   )
 }
 
-function CompareMetric({ label, a, b, suffix = '' }) {
+function CompareMetric({ label, a, b, suffix = '', term }) {
   const winner = a > b ? 'A' : b > a ? 'B' : null
   return (
     <Card className="p-3">
-      <div className="text-2xs uppercase tracking-wider text-ink-4 font-medium mb-2">{label}</div>
+      <div className="text-2xs uppercase tracking-wider text-ink-4 font-medium mb-2">{term ? <Term id={term}>{label}</Term> : label}</div>
       <div className="flex items-baseline justify-between gap-2">
         <div className="font-mono tabular min-w-0">
           <span className={`text-base font-semibold ${winner === 'A' ? 'text-up' : 'text-ink-2'}`}>

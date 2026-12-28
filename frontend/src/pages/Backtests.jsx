@@ -13,6 +13,7 @@ import {
   Input, Select, Textarea, FormField, Alert, Pill, StatusBadge, Stat, StatGrid, SkeletonRows,
 } from '../components/ui/primitives'
 import { PerfScatter, PnlCell, MagBar } from '../components/ui/charts'
+import Term from '../components/Term'
 
 const STATUS_FILTERS = [
   { id: 'all',       label: 'All' },
@@ -158,10 +159,10 @@ export default function Backtests() {
           {summary && (
             <StatGrid cols={5}>
               <Stat label="Completed" value={summary.count} big />
-              <Stat label="Win Rate" value={`${summary.winRate.toFixed(0)}%`} variant={summary.winRate >= 50 ? 'up' : 'down'} big />
+              <Stat label="Win Rate" term="winrate" value={`${summary.winRate.toFixed(0)}%`} variant={summary.winRate >= 50 ? 'up' : 'down'} big />
               <Stat label="Avg Return" value={fmtPct(summary.avgReturn)} variant={summary.avgReturn >= 0 ? 'up' : 'down'} big />
               <Stat label="Best Return" value={fmtPct(summary.bestReturn)} variant="up" big />
-              <Stat label="Best Sharpe" value={summary.bestSharpe.toFixed(2)} variant="up" big />
+              <Stat label="Best Sharpe" term="sharpe" value={summary.bestSharpe.toFixed(2)} variant="up" big />
             </StatGrid>
           )}
 
@@ -234,8 +235,8 @@ export default function Backtests() {
                     <th className="text-left">Symbols</th>
                     <th className="text-right">Return %</th>
                     <th className="text-left w-32">Magnitude</th>
-                    <th className="text-right">Sharpe</th>
-                    <th className="text-right">Max DD</th>
+                    <th className="text-right"><Term id="sharpe">Sharpe</Term></th>
+                    <th className="text-right"><Term id="maxdrawdown">Max DD</Term></th>
                     <th className="text-right">Trades</th>
                     <th className="text-right">Duration</th>
                     <th className="text-left">Status</th>

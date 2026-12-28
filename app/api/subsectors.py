@@ -23,6 +23,7 @@ from app.services.audit import audit
 from app.services import fundamentals as fund
 from app.services import sec_financials, stock_card
 from app.services.classify import classify
+from app.services.subsector_blurbs import SECTORS as SECTOR_BLURBS, info_for
 from app.services.subsector_taxonomy import SYMBOL_NAMES, default_symbols
 
 router = APIRouter(prefix="/subsectors", tags=["Subsectors"])
@@ -96,13 +97,14 @@ async def taxonomy(
     db: AsyncSession = Depends(get_db),
     _user: str = Depends(get_current_user),
 ) -> dict:
-    """Sector → (industry group) → subsector tree with symbol counts."""
+    """Sector → (industry group) → subsector tree with symbol counts and beginner explanations
+    (`about` per sector, `info` per subsector — see services/subsector_blurbs.py)."""
     sectors = await _load_sectors(db)
     return {"names": SYMBOL_NAMES, "sectors": [
         {
-            "slug": sec.slug, "name": sec.name,
+            "slug": sec.slug, "name": sec.name, "about": SECTOR_BLURBS.get(sec.slug),
             "subsectors": [
-                {**_sub_dict(sub, sec), "symbols": [m.symbol for m in sub.members]}
+                {**_sub_dict(sub, sec), "info": info_for(sub.slug), "symbols": [m.symbol for m in sub.members]}
                 for sub in sec.subsectors
             ],
         }

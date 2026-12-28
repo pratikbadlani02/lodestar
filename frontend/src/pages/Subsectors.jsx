@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Boxes, RefreshCw, Plus, RotateCcw, Star, X, Loader2, Download, Link2 } from 'lucide-react'
+import { Boxes, RefreshCw, Plus, RotateCcw, Star, X, Loader2, Download, Link2, HelpCircle } from 'lucide-react'
 import { api } from '../lib/api'
 import { toast } from '../lib/toast'
 import {
@@ -10,6 +10,7 @@ import {
 import EmptyState from '../components/ui/EmptyState'
 import StockLookup from '../components/StockLookup'
 import { StockHover } from '../components/StockCard'
+import { SubsectorInfoProvider, SubsectorHover, SectorHover, SubsectorAbout } from '../components/SubsectorInfo'
 import { useSymbolContextMenu } from '../components/ui/ContextMenu'
 import { useSymbol } from '../lib/SymbolContext'
 import { TTL_OPTIONS, getTtl, setTtl, cacheGet, cacheSet, cacheDelete } from '../lib/subsectorCache'
@@ -21,23 +22,23 @@ const PERIODS = [
 
 // Valuation / growth columns (better: which direction is "good" for the best/worst tint).
 const METRICS = [
-  { key: 'pe',           label: 'P/E',        kind: 'x',   better: 'low'  },
-  { key: 'fwd_pe',       label: 'Fwd P/E',    kind: 'x',   better: 'low'  },
-  { key: 'ps',           label: 'P/S',        kind: 'x',   better: 'low'  },
-  { key: 'ev_ebitda',    label: 'EV/EBITDA',  kind: 'x',   better: 'low'  },
-  { key: 'rev_growth',   label: 'Rev growth', kind: 'pct', better: 'high' },
-  { key: 'eps_growth',   label: 'EPS growth', kind: 'pct', better: 'high' },
-  { key: 'gross_margin', label: 'Gross mgn',  kind: 'pct', better: 'high' },
-  { key: 'op_margin',    label: 'Op mgn',     kind: 'pct', better: 'high' },
+  { key: 'pe',           label: 'P/E',        kind: 'x',   better: 'low', term: 'pe'  },
+  { key: 'fwd_pe',       label: 'Fwd P/E',    kind: 'x',   better: 'low', term: 'fwdpe'  },
+  { key: 'ps',           label: 'P/S',        kind: 'x',   better: 'low', term: 'ps'  },
+  { key: 'ev_ebitda',    label: 'EV/EBITDA',  kind: 'x',   better: 'low', term: 'evebitda'  },
+  { key: 'rev_growth',   label: 'Rev growth', kind: 'pct', better: 'high', term: 'revgrowth' },
+  { key: 'eps_growth',   label: 'EPS growth', kind: 'pct', better: 'high', term: 'epsgrowth' },
+  { key: 'gross_margin', label: 'Gross mgn',  kind: 'pct', better: 'high', term: 'grossmargin' },
+  { key: 'op_margin',    label: 'Op mgn',     kind: 'pct', better: 'high', term: 'opmargin' },
 ]
 const METRIC_BY_KEY = Object.fromEntries(METRICS.map((m) => [m.key, m]))
 
 const BREADTH = [
   { key: 'up_1d',     label: 'Up today' },
   { key: 'up_1m',     label: 'Up 1M' },
-  { key: 'above_50',  label: '> 50d avg' },
-  { key: 'above_200', label: '> 200d avg' },
-  { key: 'near_high', label: 'Near 52w high' },
+  { key: 'above_50',  label: '> 50d avg', term: 'ma50200' },
+  { key: 'above_200', label: '> 200d avg', term: 'ma50200' },
+  { key: 'near_high', label: 'Near 52w high', term: 'high52' },
 ]
 
 const fmtX = (v) => (v == null ? '—' : `${Number(v).toFixed(1)}x`)
@@ -72,6 +73,32 @@ function downloadCsv(filename, headers, rows) {
   URL.revokeObjectURL(url)
 }
 
+// ── "How to read this page" (shown the first time, then on demand) ─────────
+const GUIDE_KEY = 'lodestar_sub_guide_seen_v1'
+function HowToRead({ onClose }) {
+  const items = [
+    ['Sector → subsector', 'A sector (e.g. Technology) is split into subsectors (e.g. Semiconductors, Cybersecurity) so you compare like with like. Hover a sector tab or a tile to read what it is.'],
+    ['Tiles', 'Big % is today’s average move; the small row is 1W / 1M / 3M / YTD. Every stock counts equally, so it shows the typical company, not just the giants.'],
+    ['vs SPY', 'Points ahead (+) or behind (−) the S&P 500 index fund. Green means the group is beating the market.'],
+    ['Valuation vs growth', 'Cheap isn’t always good and expensive isn’t always bad: the chart shows what you pay (x-axis) against how fast the group grows (y-axis). Top-left = growing fast for a lower price.'],
+    ['Breadth', 'How many names are rising or in an uptrend. A strong group moves broadly, not on one stock.'],
+    ['Dotted column titles', 'Hover any dotted-underline heading (P/E, EV/EBITDA, …) for a plain-English definition.'],
+  ]
+  return (
+    <Card className="p-4 mb-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="text-2xs font-semibold text-ink-2 uppercase tracking-[0.14em] mb-2">How to read this page</div>
+        <button onClick={onClose} className="text-ink-4 hover:text-ink-1" aria-label="Hide guide"><X size={14} /></button>
+      </div>
+      <div className="grid md:grid-cols-2 gap-x-6 gap-y-2.5">
+        {items.map(([t, d]) => (
+          <div key={t}><div className="text-xs font-semibold text-ink-1">{t}</div><div className="text-xs text-ink-3 leading-relaxed">{d}</div></div>
+        ))}
+      </div>
+    </Card>
+  )
+}
+
 // ── Performance tile ────────────────────────────────────────────
 function Tile({ s, win, active, onClick }) {
   const d1 = s.performance['1d']
@@ -80,7 +107,7 @@ function Tile({ s, win, active, onClick }) {
   return (
     <button
       onClick={onClick}
-      className={`text-left card-surface card-surface-hover transition p-3.5 border ${
+      className={`text-left w-full h-full card-surface card-surface-hover transition p-3.5 border ${
         active ? 'border-accent/60 ring-1 ring-accent/40' : tint || 'border-white/[0.06]'
       }`}
     >
@@ -365,16 +392,20 @@ function Comparison({ rows, selected, onSelect, win }) {
   const cover = (r, key) => `${r.coverage[key]}/${r.names} names reporting`
   const nameCol = {
     key: 'name', label: 'Subsector', sortable: true,
-    render: (r) => <span className={selected === r.slug ? 'text-accent font-semibold' : 'text-ink-1'}>{r.name}</span>,
+    render: (r) => (
+      <SubsectorHover slug={r.slug}>
+        <span className={selected === r.slug ? 'text-accent font-semibold' : 'text-ink-1'}>{r.name}</span>
+      </SubsectorHover>
+    ),
   }
 
   const valuationCols = [
     nameCol,
     { key: 'names', label: 'Names', align: 'right', mono: true, sortable: true, render: (r) => r.names },
-    { key: 'cap_total', label: 'Total cap', align: 'right', mono: true, sortable: true, render: (r) => fmtBig(r.market_cap.total) },
+    { key: 'cap_total', label: 'Total cap', term: 'marketcap', align: 'right', mono: true, sortable: true, render: (r) => fmtBig(r.market_cap.total) },
     { key: 'cap_median', label: 'Median cap', align: 'right', mono: true, sortable: true, render: (r) => fmtBig(r.market_cap.median) },
     ...METRICS.map((m) => ({
-      key: m.key, label: m.label, align: 'right', mono: true, sortable: true,
+      key: m.key, label: m.label, term: m.term, align: 'right', mono: true, sortable: true,
       render: (r) => (
         <span title={cover(r, m.key)} className={tint(m, r.median[m.key])}>{fmtMetric(m, r.median[m.key])}</span>
       ),
@@ -386,10 +417,10 @@ function Comparison({ rows, selected, onSelect, win }) {
       key: `perf_${k}`, label, align: 'right', mono: true, sortable: true,
       render: (r) => <Chg v={r.performance[k]} d={1} />,
     })),
-    { key: 'rel', label: `vs SPY ${win.toUpperCase()}`, align: 'right', mono: true, sortable: true,
+    { key: 'rel', label: `vs SPY ${win.toUpperCase()}`, term: 'vsspy', align: 'right', mono: true, sortable: true,
       render: (r) => <span className={signClass(r.relative?.[win])}>{fmtPts(r.relative?.[win])}</span> },
     ...BREADTH.map((b) => ({
-      key: `br_${b.key}`, label: b.label, align: 'right', mono: true, sortable: true,
+      key: `br_${b.key}`, label: b.label, term: b.term, align: 'right', mono: true, sortable: true,
       render: (r) => fmtShare(r.breadth?.[b.key]),
     })),
     { key: 'best', label: 'Best today', align: 'right', mono: true,
@@ -471,6 +502,8 @@ export default function Subsectors() {
   const changeTtl = (v) => { setTtl(v); setTtlState(v) }
   const [isAdmin, setIsAdmin] = useState(false)
   const [taxonomy, setTaxonomy] = useState(null)
+  const [guide, setGuide] = useState(() => { try { return localStorage.getItem(GUIDE_KEY) !== '1' } catch { return true } })
+  const closeGuide = () => { setGuide(false); try { localStorage.setItem(GUIDE_KEY, '1') } catch { /* ignore */ } }
   const [summary, setSummary] = useState(null)
   const [summaryErr, setSummaryErr] = useState(null)
   const [tileSort, setTileSort] = useState('default')
@@ -738,12 +771,12 @@ export default function Subsectors() {
       render: (r) => <Chg v={r[`change_${k}`]} />,
     })),
     { key: 'spark', label: 'Trend', align: 'right', render: (r) => <Sparkline values={r.spark} width={70} height={20} /> },
-    { key: 'from_high', label: 'vs 52w high', align: 'right', mono: true, sortable: true,
+    { key: 'from_high', label: 'vs 52w high', term: 'high52', align: 'right', mono: true, sortable: true,
       render: (r) => (r.from_high == null ? '—' : <span className={r.from_high >= -5 ? 'text-up' : 'text-ink-2'}>{r.from_high.toFixed(1)}%</span>) },
-    { key: 'market_cap', label: 'Mkt cap', align: 'right', mono: true, sortable: true,
+    { key: 'market_cap', label: 'Mkt cap', term: 'marketcap', align: 'right', mono: true, sortable: true,
       render: (r) => fmtBig(r.market_cap) },
     ...METRICS.slice(0, 6).map((m) => ({
-      key: m.key, label: m.label, align: 'right', mono: true, sortable: true,
+      key: m.key, label: m.label, term: m.term, align: 'right', mono: true, sortable: true,
       render: (r) => fmtMetric(m, r[m.key]),
     })),
     { key: 'earn', label: 'Earnings', align: 'right', mono: true,
@@ -767,12 +800,13 @@ export default function Subsectors() {
   ]
 
   const sectors = taxonomy?.sectors || []
-  const tabs = [...sectors.map((s) => [s.slug, s.name]), ['all', 'All sectors']]
+  const tabs = [...sectors.map((s) => [s.slug, <SectorHover key={s.slug} slug={s.slug}>{s.name}</SectorHover>]), ['all', 'All sectors']]
   const soonCount = detail
     ? detail.constituents.filter((r) => { const d = soon(earnings[selected]?.[r.symbol]); return d != null && d <= 7 }).length
     : 0
 
   return (
+    <SubsectorInfoProvider taxonomy={taxonomy}>
     <PageShell padded fluid={false}>
       <PageHeader
         icon={Boxes}
@@ -789,11 +823,14 @@ export default function Subsectors() {
               title="How long loaded prices and fundamentals are reused before being fetched again. Refresh always refetches.">
               {TTL_OPTIONS.map(([sec, label]) => <option key={sec} value={sec}>Cache: {label}</option>)}
             </Select>
+            <IconButton icon={HelpCircle} label="How to read this page" onClick={() => (guide ? closeGuide() : setGuide(true))} />
             <IconButton icon={Link2} label="Copy link to this view" onClick={copyLink} />
             <Button icon={RefreshCw} onClick={refreshAll}>Refresh</Button>
           </>
         }
       />
+
+      {guide && <HowToRead onClose={closeGuide} />}
 
       <StockLookup taxonomy={taxonomy} isAdmin={isAdmin} current={selected}
         onOpen={(sec, sub) => patchSp({ sector: sec, sub })}
@@ -844,7 +881,9 @@ export default function Subsectors() {
               {g.group && <div className="text-2xs text-ink-4 uppercase tracking-wider mb-1.5">{g.group}</div>}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
                 {g.items.map((s) => (
-                  <Tile key={s.slug} s={s} win={win} active={selected === s.slug} onClick={() => setSelected(s.slug)} />
+                  <SubsectorHover key={s.slug} slug={s.slug} legend as="div" className="h-full">
+                    <Tile s={s} win={win} active={selected === s.slug} onClick={() => setSelected(s.slug)} />
+                  </SubsectorHover>
                 ))}
               </div>
             </div>
@@ -900,6 +939,7 @@ export default function Subsectors() {
                 </form>
               )}
             </div>
+            <SubsectorAbout slug={selected} />
             <DataTable
               columns={detailCols}
               rows={sortedRows}
@@ -917,5 +957,6 @@ export default function Subsectors() {
       </Card>
       {ctx.menu}
     </PageShell>
+    </SubsectorInfoProvider>
   )
 }

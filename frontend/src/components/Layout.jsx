@@ -22,6 +22,7 @@ import CommandPalette from './CommandPalette'
 import StatusBar from './StatusBar'
 import ShortcutHelp from './ShortcutHelp'
 import ErrorBoundary from './ErrorBoundary'
+import HoverCard from './HoverCard'
 
 // Routes whose page already renders a watchlist (the global rail would duplicate it).
 const PAGES_WITH_OWN_WATCHLIST = ['/stocks', '/workspace']
@@ -34,51 +35,51 @@ const NAV_GROUPS_COLLAPSED_KEY = 'quant_nav_groups_collapsed_v1'
 // the item visually for anonymous users so it's clear what's gated.
 const NAV_GROUPS = [
   { id: 'pinned', label: null, items: [
-    { to: '/',            icon: LayoutGrid,   label: 'Market',       end: true },
-    { to: '/learn',       icon: GraduationCap, label: 'Learn'                  },
-    { to: '/workspace',   icon: Activity,     label: 'Workspace',    priv: true },
+    { to: '/',            icon: LayoutGrid,   label: 'Market',       end: true, desc: 'Today at a glance: major indices, sectors, top movers and headlines. The best place to start each day.' },
+    { to: '/learn',       icon: GraduationCap, label: 'Learn', desc: 'Short, plain-English lessons and a glossary, from “what is a stock” to reading charts. Hover any dotted-underline term anywhere in the app for a quick definition.' },
+    { to: '/workspace',   icon: Activity,     label: 'Workspace',    priv: true, desc: 'Your personal desk: watchlist, chart and quote side by side.' },
   ]},
   { id: 'markets', label: 'Markets', items: [
-    { to: '/stocks',      icon: TrendingUp,   label: 'Stocks'                  },
-    { to: '/market/region/6', icon: Newspaper, label: 'Market News'            },
-    { to: '/heatmap',     icon: LayoutGrid,   label: 'Heatmap'                 },
-    { to: '/scanner',     icon: Radar,        label: 'Sentiment Scanner'       },
-    { to: '/movers',      icon: Activity,     label: 'Movers'                  },
-    { to: '/tape',        icon: Radio,        label: 'Time & Sales'            },
-    { to: '/crypto',      icon: Bitcoin,      label: 'Crypto'                  },
-    { to: '/screener',    icon: Filter,       label: 'Screener'                },
+    { to: '/stocks',      icon: TrendingUp,   label: 'Stocks', desc: 'Look up any stock: price chart, fundamentals, options, dividends and insider activity in tabs.' },
+    { to: '/market/region/6', icon: Newspaper, label: 'Market News', desc: 'Latest market headlines.' },
+    { to: '/heatmap',     icon: LayoutGrid,   label: 'Heatmap', desc: 'A colour map of the market: each box is a company, sized by how much it trades and coloured by today’s move. Spot what’s leading or lagging in a glance.' },
+    { to: '/scanner',     icon: Radar,        label: 'Sentiment Scanner', desc: 'Ranks stocks by a mix of momentum, news, earnings, analyst and insider signals. A starting list to research, not advice.' },
+    { to: '/movers',      icon: Activity,     label: 'Movers', desc: 'Today’s biggest gainers, losers and most-traded stocks.' },
+    { to: '/tape',        icon: Radio,        label: 'Time & Sales', desc: 'A live feed of individual trades (price, size, time) as they happen. Useful for seeing real-time activity in one stock.' },
+    { to: '/crypto',      icon: Bitcoin,      label: 'Crypto', desc: 'Bitcoin and other digital currencies, which trade 24/7 and swing more than stocks.' },
+    { to: '/screener',    icon: Filter,       label: 'Screener', desc: 'Filter thousands of stocks by size, valuation, growth or technical signals to build a shortlist.' },
   ]},
   // Analysis · Fundamentals · Options · Dividends · Insiders are embedded as
   // tabs inside the Stocks page (per-symbol research), so they're no longer
   // top-level menu items. Earnings (calendar) and Compare (multi-symbol) stay.
   { id: 'research', label: 'Research', items: [
-    { to: '/earnings',    icon: Calendar,     label: 'Earnings'                },
-    { to: '/compare',     icon: GitCompare,   label: 'Compare Symbols'         },
+    { to: '/earnings',    icon: Calendar,     label: 'Earnings', desc: 'Calendar of upcoming company earnings reports. Prices often jump or drop on these days.' },
+    { to: '/compare',     icon: GitCompare,   label: 'Compare Symbols', desc: 'Put up to six stocks side by side on valuation, growth and profitability.' },
   ]},
   { id: 'trade', label: 'Trade', items: [
-    { to: '/coach',       icon: GraduationCap, label: 'Guided Trade'             },
-    { to: '/trade',       icon: Zap,          label: 'Quick Trade',  priv: true },
-    { to: '/paper',       icon: FlaskConical, label: 'Paper Trade',  priv: true },
-    { to: '/orders',      icon: ListOrdered,  label: 'Orders',       priv: true },
-    { to: '/positions',   icon: Briefcase,    label: 'Positions',    priv: true },
-    { to: '/watchlists',  icon: Star,         label: 'Watchlists',   priv: true },
-    { to: '/subsectors',  icon: Boxes,        label: 'Subsectors',   priv: true },
+    { to: '/coach',       icon: GraduationCap, label: 'Guided Trade', desc: 'Guided practice: reads a stock’s analysis in plain English, checks your understanding, then lets you place a safe practice trade.' },
+    { to: '/trade',       icon: Zap,          label: 'Quick Trade',  priv: true, desc: 'Place a buy or sell order quickly. In paper mode this uses practice money.' },
+    { to: '/paper',       icon: FlaskConical, label: 'Paper Trade',  priv: true, desc: 'Practice trading with pretend money against real prices. No real money is at risk.' },
+    { to: '/orders',      icon: ListOrdered,  label: 'Orders',       priv: true, desc: 'Every order placed, by you or by a strategy: pending, filled or rejected by the risk checks.' },
+    { to: '/positions',   icon: Briefcase,    label: 'Positions',    priv: true, desc: 'What you hold right now, with profit and loss on each holding.' },
+    { to: '/watchlists',  icon: Star,         label: 'Watchlists',   priv: true, desc: 'Your own lists of stocks to follow, with notes, target prices, tags, performance and valuation columns.' },
+    { to: '/subsectors',  icon: Boxes,        label: 'Subsectors',   priv: true, desc: 'Industry groups (e.g. Semiconductors, Cybersecurity) compared on performance, valuation and growth. Hover anything to learn what it means.' },
   ]},
   { id: 'strategy', label: 'Strategy', items: [
-    { to: '/strategies',  icon: Bot,          label: 'Strategies',       priv: true },
-    { to: '/backtests',   icon: BarChart3,    label: 'Backtests',        priv: true },
-    { to: '/backtest-compare', icon: GitCompare, label: 'Compare Backtests', priv: true },
-    { to: '/optimizer',   icon: Sparkles,     label: 'Optimizer',        priv: true },
+    { to: '/strategies',  icon: Bot,          label: 'Strategies',       priv: true, desc: 'Automated trading rules. They start paused, and every order still passes the risk checks.' },
+    { to: '/backtests',   icon: BarChart3,    label: 'Backtests',        priv: true, desc: 'Replay a strategy on past prices to see how it would have done. Past results don’t guarantee the future.' },
+    { to: '/backtest-compare', icon: GitCompare, label: 'Compare Backtests', priv: true, desc: 'Two backtests side by side so you can see which held up better.' },
+    { to: '/optimizer',   icon: Sparkles,     label: 'Optimizer',        priv: true, desc: 'Tries many settings for a strategy to find what worked best. Beware of overfitting: the best past setting often disappoints later.' },
   ]},
   { id: 'risk', label: 'Risk & Alerts', items: [
-    { to: '/risk',        icon: Shield,       label: 'Risk Analytics',   priv: true },
-    { to: '/alerts',      icon: Bell,         label: 'System Alerts',    priv: true, badgeKey: 'alerts' },
-    { to: '/price-alerts',icon: BellRing,     label: 'Price Alerts',     priv: true },
-    { to: '/audit',       icon: ShieldAlert,  label: 'Audit Log',        priv: true },
+    { to: '/risk',        icon: Shield,       label: 'Risk Analytics',   priv: true, desc: 'How risky your portfolio is: a typical bad day (VaR), market sensitivity (beta), concentration and correlation.' },
+    { to: '/alerts',      icon: Bell,         label: 'System Alerts',    priv: true, badgeKey: 'alerts', desc: 'System warnings and strategy notifications, such as a risk rule blocking an order.' },
+    { to: '/price-alerts',icon: BellRing,     label: 'Price Alerts',     priv: true, desc: 'Get notified when a stock crosses a price you choose.' },
+    { to: '/audit',       icon: ShieldAlert,  label: 'Audit Log',        priv: true, desc: 'A permanent record of every important action (logins, orders, kill switch, edits).' },
   ]},
   { id: 'admin', label: 'Admin', items: [
-    { to: '/settings',    icon: Settings,     label: 'Settings',     priv: true },
-    { to: '/users',       icon: Users,        label: 'Users',        priv: true },
+    { to: '/settings',    icon: Settings,     label: 'Settings',     priv: true, desc: 'Safety switches: the kill switch, trading on or off, and strategy controls.' },
+    { to: '/users',       icon: Users,        label: 'Users',        priv: true, desc: 'Who can sign in and whether they can trade (admin) or only look (viewer).' },
   ]},
 ]
 
@@ -252,12 +253,19 @@ export default function Layout() {
                 {!groupIsCollapsed && (
                   <div className="space-y-0.5">
                     {group.items.map((item) => {
-                      const { to, icon: Icon, label, end, badgeKey, priv } = item
+                      const { to, icon: Icon, label, end, badgeKey, priv, desc } = item
                       const badge = badgeKey ? badges[badgeKey] : 0
                       const gated = priv && !authed
                       return (
-                        <NavLink key={to} to={to} end={end}
-                          title={collapsed ? (gated ? `${label} — sign in required` : label) : undefined}
+                        <HoverCard key={to} as="div" side="right" width={270} delay={450} disabled={!desc}
+                          content={(
+                            <div className="space-y-1">
+                              <div className="font-display font-semibold text-ink-1 text-sm">{label}</div>
+                              <div className="text-xs text-ink-2 leading-relaxed">{desc}</div>
+                              {gated && <div className="text-2xs text-ink-4 pt-1">Sign in required.</div>}
+                            </div>
+                          )}>
+                        <NavLink to={to} end={end}
                           className={({ isActive }) =>
                             `group relative flex items-center gap-2.5 ${collapsed ? 'justify-center px-1.5 py-2' : 'px-2.5 py-1.5'} rounded-lg text-xs transition-all ${
                               isActive
@@ -288,6 +296,7 @@ export default function Layout() {
                             </>
                           )}
                         </NavLink>
+                        </HoverCard>
                       )
                     })}
                   </div>

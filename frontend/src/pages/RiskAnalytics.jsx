@@ -6,6 +6,7 @@ import {
 } from '../components/ui/primitives'
 import EmptyState from '../components/ui/EmptyState'
 import { activeCurrency } from '../components/ui/format'
+import Term from '../components/Term'
 
 export default function RiskAnalytics() {
   const [risk, setRisk] = useState(null)
@@ -54,6 +55,7 @@ export default function RiskAnalytics() {
           <StatGrid cols={3}>
             <Stat
               label="Value at Risk (95%)"
+              term="var"
               value={`${activeCurrency()}${risk.var_95_dollars.toLocaleString()}`}
               sub={`${risk.var_95_pct.toFixed(2)}% of equity`}
               variant="accent"
@@ -61,6 +63,7 @@ export default function RiskAnalytics() {
             />
             <Stat
               label="Beta vs SPY"
+              term="beta"
               value={risk.beta_vs_spy !== null ? risk.beta_vs_spy.toFixed(3) : '—'}
               sub={risk.beta_vs_spy > 1.2 ? 'High beta' : risk.beta_vs_spy < 0.8 ? 'Low beta' : 'Market-like'}
               variant={risk.beta_vs_spy > 1.5 ? 'down' : 'default'}
@@ -75,7 +78,7 @@ export default function RiskAnalytics() {
           </StatGrid>
 
           <Card>
-            <SectionHeader icon={Activity} title="Concentration" />
+            <SectionHeader icon={Activity} title="Concentration" term="concentration" />
             <div className="p-5 space-y-2">
               {Object.entries(risk.concentration)
                 .sort((a, b) => b[1] - a[1])
@@ -101,7 +104,7 @@ export default function RiskAnalytics() {
 
           {risk.correlation.length > 0 && (
             <Card>
-              <SectionHeader icon={GitBranch} title="Correlation Matrix" />
+              <SectionHeader icon={GitBranch} title="Correlation Matrix" term="correlation" />
               <div className="p-5 overflow-x-auto">
                 <CorrelationMatrix data={risk.correlation} />
               </div>

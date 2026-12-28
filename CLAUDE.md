@@ -216,6 +216,15 @@ best/worst name; `/api/subsectors/{slug}/earnings` is separate because it is slo
 non-USD currency (`NON_USD_REPORTERS`, or Yahoo `financialCurrency`) get a currency tag and lose market cap
 (when not from Yahoo), P/S and EV/EBITDA, since providers mix currencies.
 
+Beginner explanations: `app/services/subsector_blurbs.py` holds a plain-English `about` per sector and per subsector
+(style tag growth/cyclical/defensive/income/speculative/mixed, what it is, what moves it, how to read its numbers).
+`/subsectors/taxonomy` returns them (`about`, `info`); `scripts/check_blurbs.py` fails if a subsector has none, so a new
+subsector (new taxonomy version) needs a blurb. The UI shows them in hover cards (`components/SubsectorInfo.jsx` on tiles,
+comparison rows, sector tabs; generic `components/HoverCard.jsx`, also used for sidebar item descriptions via `desc` in
+`Layout.jsx`'s `NAV_GROUPS`) and an "About" strip above the table. Metric definitions reuse the Field Guide glossary
+(`lib/learnGlossary.js`): give a `DataTable` column, `Stat` or `SectionHeader` a `term="<glossary id>"` to get the dotted
+hover definition (`components/Term.jsx`).
+
 Personal watchlists (`app/api/watchlists.py`) also gained per-symbol `items` (note, target price, tag;
 migration `0009`), `GET /watchlists/{id|all}/overview` (daily-bar performance, market cap, valuation,
 sparkline, subsector links) and `GET /watchlists/all/quotes` for the combined "All lists" view.

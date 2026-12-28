@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, X, AlertCircle, CheckCircle2, Info, AlertTriangle } from 'lucide-react'
 import { signClass, fmt, fmtSigned, fmtSignedPct } from './format'
 import { activeCurrency } from './format'
+import Term from '../Term'
 
 // ── Card ─────────────────────────────────────────────────────────
 // Subtle gradient + soft border + inner highlight; optional hover lift.
@@ -14,7 +15,7 @@ export function Card({ className = '', hover = false, children }) {
 }
 
 // ── Section header ───────────────────────────────────────────────
-export function SectionHeader({ icon: Icon, title, action, accent = 'text-accent' }) {
+export function SectionHeader({ icon: Icon, title, action, accent = 'text-accent', term }) {
   return (
     <div className="flex items-center gap-2 px-4 py-2.5 border-b border-white/[0.06]">
       {Icon && (
@@ -22,7 +23,7 @@ export function SectionHeader({ icon: Icon, title, action, accent = 'text-accent
           <Icon size={11} />
         </span>
       )}
-      <h3 className="text-2xs font-semibold text-ink-2 uppercase tracking-[0.14em]">{title}</h3>
+      <h3 className="text-2xs font-semibold text-ink-2 uppercase tracking-[0.14em]">{term ? <Term id={term}>{title}</Term> : title}</h3>
       {action && <div className="ml-auto">{action}</div>}
     </div>
   )
@@ -39,7 +40,7 @@ export function Section({ icon, title, action, accent, className = '', children,
 
 // ── Stat ─────────────────────────────────────────────────────────
 // Generous, rounded; numeric value gets visual weight. Optional accent variant.
-export function Stat({ label, value, sub, cls, big = false, mono = true, variant = 'default' }) {
+export function Stat({ label, value, sub, cls, big = false, mono = true, variant = 'default', term }) {
   const variants = {
     default: 'bg-white/[0.025] border-white/[0.06]',
     up:      'bg-up/[0.06]    border-up/[0.18]',
@@ -48,7 +49,9 @@ export function Stat({ label, value, sub, cls, big = false, mono = true, variant
   }
   return (
     <div className={`rounded-lg border ${variants[variant] || variants.default} px-3 py-2 transition-colors`}>
-      <div className="text-2xs uppercase tracking-wider text-ink-4 font-medium">{label}</div>
+      <div className="text-2xs uppercase tracking-wider text-ink-4 font-medium">
+        {term ? <Term id={term}>{label}</Term> : label}
+      </div>
       <div className={`${big ? 'text-lg' : 'text-sm'} ${mono ? 'font-mono tabular' : ''} ${cls || 'text-ink-1'} mt-1 font-semibold leading-tight`}>
         {value ?? '—'}
       </div>
@@ -125,7 +128,7 @@ export function DataTable({
         className={`${c.align === 'right' ? 'text-right' : c.align === 'center' ? 'text-center' : 'text-left'} ${c.sortable ? 'cursor-pointer hover:text-ink-2 select-none' : ''} ${active ? 'text-accent' : ''}`}
       >
         <span className="inline-flex items-center gap-1">
-          {c.label}
+          {c.term ? <Term id={c.term}>{c.label}</Term> : c.label}
           {c.sortable && active && (sortDir === 'asc' ? <ChevronUp size={10} /> : <ChevronDown size={10} />)}
         </span>
       </th>

@@ -12,6 +12,7 @@ import {
 } from '../components/ui/primitives'
 import EmptyState from '../components/ui/EmptyState'
 import { StockHover } from '../components/StockCard'
+import Term from '../components/Term'
 import { activeCurrency, fmtBig, fmtSignedPct, signClass } from '../components/ui/format'
 
 function fmtPrice(n) {
@@ -315,9 +316,9 @@ export default function Watchlists() {
       { key: 'open', label: 'Open', align: 'right', mono: true, render: (r) => <span className="text-ink-3">{fmtPrice(r.open)}</span> },
       { key: 'high', label: 'High', align: 'right', mono: true, render: (r) => <span className="text-ink-3">{fmtPrice(r.high)}</span> },
       { key: 'low', label: 'Low', align: 'right', mono: true, render: (r) => <span className="text-ink-3">{fmtPrice(r.low)}</span> },
-      { key: 'volume', label: 'Volume', align: 'right', mono: true, render: (r) => <span className="text-ink-3">{fmtVol(r.volume)}</span> },
-      { key: 'bid', label: 'Bid', align: 'right', mono: true, render: (r) => <span className="text-up">{fmtPrice(r.bid)}</span> },
-      { key: 'ask', label: 'Ask', align: 'right', mono: true, render: (r) => <span className="text-down">{fmtPrice(r.ask)}</span> },
+      { key: 'volume', label: 'Volume', term: 'volume', align: 'right', mono: true, render: (r) => <span className="text-ink-3">{fmtVol(r.volume)}</span> },
+      { key: 'bid', label: 'Bid', term: 'bidask', align: 'right', mono: true, render: (r) => <span className="text-up">{fmtPrice(r.bid)}</span> },
+      { key: 'ask', label: 'Ask', term: 'bidask', align: 'right', mono: true, render: (r) => <span className="text-down">{fmtPrice(r.ask)}</span> },
       targetCol, tagCol, noteCol, subCol,
     ],
     performance: [
@@ -325,19 +326,19 @@ export default function Watchlists() {
       ...[['change_1d', '1D'], ['change_1w', '1W'], ['change_1m', '1M'], ['change_3m', '3M'], ['change_ytd', 'YTD']]
         .map(([key, label]) => ({ key, label, align: 'right', mono: true, render: (r) => <Chg v={r[key]} /> })),
       { key: 'spark', label: 'Trend', align: 'right', sortable: false, render: (r) => <Sparkline values={r.spark} width={70} height={20} /> },
-      { key: 'from_high', label: 'vs 52w high', align: 'right', mono: true,
+      { key: 'from_high', label: 'vs 52w high', term: 'high52', align: 'right', mono: true,
         render: (r) => (r.from_high == null ? '—' : <span className={r.from_high >= -5 ? 'text-up' : 'text-ink-2'}>{r.from_high.toFixed(1)}%</span>) },
       tagCol, noteCol, subCol,
     ],
     valuation: [
       symCol, priceCol,
-      { key: 'market_cap', label: 'Mkt cap', align: 'right', mono: true, render: (r) => fmtBig(r.market_cap) },
-      { key: 'pe', label: 'P/E', align: 'right', mono: true, render: (r) => fmtX(r.pe) },
-      { key: 'fwd_pe', label: 'Fwd P/E', align: 'right', mono: true, render: (r) => fmtX(r.fwd_pe) },
-      { key: 'ps', label: 'P/S', align: 'right', mono: true, render: (r) => fmtX(r.ps) },
-      { key: 'ev_ebitda', label: 'EV/EBITDA', align: 'right', mono: true, render: (r) => fmtX(r.ev_ebitda) },
-      { key: 'rev_growth', label: 'Rev growth', align: 'right', mono: true, render: (r) => fmtFrac(r.rev_growth) },
-      { key: 'eps_growth', label: 'EPS growth', align: 'right', mono: true, render: (r) => fmtFrac(r.eps_growth) },
+      { key: 'market_cap', label: 'Mkt cap', term: 'marketcap', align: 'right', mono: true, render: (r) => fmtBig(r.market_cap) },
+      { key: 'pe', label: 'P/E', term: 'pe', align: 'right', mono: true, render: (r) => fmtX(r.pe) },
+      { key: 'fwd_pe', label: 'Fwd P/E', term: 'fwdpe', align: 'right', mono: true, render: (r) => fmtX(r.fwd_pe) },
+      { key: 'ps', label: 'P/S', term: 'ps', align: 'right', mono: true, render: (r) => fmtX(r.ps) },
+      { key: 'ev_ebitda', label: 'EV/EBITDA', term: 'evebitda', align: 'right', mono: true, render: (r) => fmtX(r.ev_ebitda) },
+      { key: 'rev_growth', label: 'Rev growth', term: 'revgrowth', align: 'right', mono: true, render: (r) => fmtFrac(r.rev_growth) },
+      { key: 'eps_growth', label: 'EPS growth', term: 'epsgrowth', align: 'right', mono: true, render: (r) => fmtFrac(r.eps_growth) },
       tagCol, noteCol, subCol,
     ],
   }
@@ -519,7 +520,7 @@ export default function Watchlists() {
                               onClick={sortable ? () => toggleSort(c.key) : undefined}>
                               <span className="inline-flex items-center gap-1">
                                 {sortable && c.align === 'right' && <SortIcon col={c.key} sort={sort} />}
-                                {c.label}
+                                {c.term ? <Term id={c.term}>{c.label}</Term> : c.label}
                                 {sortable && c.align !== 'right' && <SortIcon col={c.key} sort={sort} />}
                               </span>
                             </th>
