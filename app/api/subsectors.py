@@ -41,7 +41,7 @@ def _sub_dict(sub: Subsector, sector: Sector) -> dict:
         "sector_slug": sector.slug,
         "sector_name": sector.name,
         "symbol_count": len(sub.members),
-        "thematic": (sub.group_name or "") == "Emerging technologies",
+        "thematic": (sub.group_name or "").startswith("Emerging"),
     }
 
 

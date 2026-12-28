@@ -472,11 +472,290 @@ _NEW_SUBSECTORS: list[dict] = [
 ]
 
 
+# ── Additions since migration 0010 ───────────────────────────────────────────
+# 0010 adds further names to existing subsectors (``_ADDS_0010``) and new subsectors
+# (``_NEW_0010``, which may sit in any sector). Same rule as before: a migration inserts
+# only what is missing for its own version, so an admin's edits are never undone.
+_ADDS_0010: dict[str, list[tuple[str, str]]] = {
+    "application-software": [
+        ("SPSC", "SPS Commerce"), ("APPF", "AppFolio"), ("QTWO", "Q2 Holdings"), ("ALRM", "Alarm.com Holdings"), ("BRZE", "Braze"), ("PCOR", "Procore Technologies"), ("IOT", "Samsara"), ("WK", "Workiva"), ("ASAN", "Asana"), ("DBX", "Dropbox"), ("BOX", "Box"), ("CWAN", "Clearwater Analytics Holdings"), ("MNDY", "monday.com"),
+    ],
+    "systems-software": [
+        ("CVLT", "Commvault Systems"), ("SAIL", "SailPoint"), ("FROG", "JFrog"),
+    ],
+    "it-consulting-services": [
+        ("DOX", "Amdocs"), ("GLOB", "Globant"), ("PSN", "Parsons"), ("ICFI", "ICF International"), ("BR", "Broadridge Financial Solutions"), ("JKHY", "Jack Henry & Associates"), ("TASK", "TaskUs"), ("VRRM", "Verra Mobility"),
+    ],
+    "communications-equipment": [
+        ("HLIT", "Harmonic"), ("LTRX", "Lantronix"), ("CLFD", "Clearfield"), ("KVHI", "KVH Industries"), ("RBBN", "Ribbon Communications"),
+    ],
+    "hardware-storage-peripherals": [
+        ("VYX", "NCR Voyix"), ("NATL", "NCR Atleos"), ("KODK", "Eastman Kodak"),
+    ],
+    "electronic-equipment-components": [
+        ("KN", "Knowles"), ("TTMI", "TTM Technologies"), ("CTS", "CTS"), ("IPGP", "IPG Photonics"), ("VICR", "Vicor"), ("ARW", "Arrow Electronics"), ("AVT", "Avnet"), ("SNX", "TD SYNNEX"), ("ESE", "ESCO Technologies"), ("MIR", "Mirion Technologies"),
+    ],
+    "semiconductors": [
+        ("NVTS", "Navitas Semiconductor Corporati"), ("CEVA", "CEVA"), ("AOSL", "Alpha and Omega Semiconductor L"), ("DIOD", "Diodes"), ("SYNA", "Synaptics"), ("VSH", "Vishay Intertechnology"), ("STM", "STMicroelectronics"), ("MXL", "MaxLinear"), ("WOLF", "Wolfspeed"),
+    ],
+    "semiconductor-equipment": [
+        ("PDFS", "PDF Solutions"), ("INTT", "inTest"), ("AEHR", "Aehr Test Systems"), ("ASYS", "Amtech Systems"), ("TRT", "Trio-Tech International"),
+    ],
+    "interactive-media": [
+        ("WB", "Weibo"), ("TME", "Tencent Music Entertainment Gro"), ("BZ", "KANZHUN LIMITED - American Depo"), ("TTGT", "TechTarget"), ("CARG", "CarGurus"), ("CARS", "Cars.com"),
+    ],
+    "broadline-retail": [
+        ("M", "Macy's"), ("KSS", "Kohl's"), ("DDS", "Dillard's"), ("REAL", "The RealReal"), ("TDUP", "ThredUp"),
+    ],
+    "payment-processing": [
+        ("ACIW", "ACI Worldwide"), ("EEFT", "Euronet Worldwide"), ("RELY", "Remitly Global"), ("NCNO", "nCino"), ("FISV", "Fiserv"),
+    ],
+    "entertainment-gaming": [
+        ("TKO", "TKO"), ("MANU", "Manchester"), ("CNK", "Cinemark"), ("IMAX", "Imax"), ("AMC", "AMC Entertainment Holdings"), ("FUBO", "fuboTV"), ("NTES", "NetEase"), ("MSGE", "Madison Square Garden Entertain"),
+    ],
+    "telecom-services": [
+        ("CCOI", "Cogent Communications Holdings"), ("IDT", "IDT"), ("KT", "KT"), ("SKM", "SK Telecom Co."), ("VEON", "VEON"), ("TLK", "PT Telekomunikasi Indonesia, Tb"), ("SHEN", "Shenandoah Telecommunications C"),
+    ],
+    "cable-media-advertising": [
+        ("PSKY", "Paramount Skydance"), ("NXST", "Nexstar Media Group"), ("SBGI", "Sinclair"), ("GTN", "Gray Media"), ("IHRT", "iHeartMedia"), ("STGW", "Stagwell"), ("QNST", "QuinStreet"),
+    ],
+    "banks": [
+        ("ZION", "Zions Bancorporation N.A."), ("WAL", "Western Alliance Bancorporation"), ("EWBC", "East West Bancorp"), ("FHN", "First Horizon"), ("WBS", "Webster Financial"), ("ONB", "Old National Bancorp"), ("PNFP", "Pinnacle Financial Partners, In"), ("CFR", "Cullen/Frost Bankers"), ("FCNCA", "First Citizens BancShares"), ("BOKF", "BOK Financial"), ("TD", "Toronto Dominion Bank (The)"), ("RY", "Royal Bank Of Canada"), ("BNS", "Bank Nova Scotia Halifax Pfd 3"), ("BMO", "Bank Of Montreal"), ("CM", "Canadian Imperial Bank of Comme"), ("HSBC", "HSBC Holdings, plc."), ("UBS", "UBS"), ("MUFG", "Mitsubishi UFJ Financial Group"), ("SAN", "Banco Santander"), ("ING", "ING Group"),
+    ],
+    "capital-markets": [
+        ("FDS", "FactSet Research Systems"), ("VRSK", "Verisk Analytics"), ("MKTX", "MarketAxess Holdings"), ("TW", "Tradeweb Markets"), ("SF", "Stifel Financial"), ("EVR", "Evercore"), ("PJT", "PJT Partners"), ("HLI", "Houlihan Lokey"), ("LAZ", "Lazard"), ("MORN", "Morningstar"), ("AMP", "Ameriprise Financial"), ("BAM", "Brookfield Asset Management"), ("CG", "The Carlyle"), ("OWL", "Blue Owl Capital"), ("TPG", "TPG"),
+    ],
+    "insurance": [
+        ("MKL", "Markel"), ("L", "Loews"), ("EG", "Everest Group"), ("RNR", "RenaissanceRe"), ("AIZ", "Assurant"), ("GL", "Globe Life"), ("UNM", "Unum"), ("PFG", "Principal Financial"), ("CNO", "CNO Financial Group"), ("KNSL", "Kinsale Capital Group"), ("RLI", "RLI"), ("AFG", "American Financial Group"), ("ORI", "Old Republic International"), ("ERIE", "Erie Indemnity"), ("WTW", "Willis Towers Watson Public Lim"),
+    ],
+    "pharmaceuticals": [
+        ("RDY", "Dr. Reddy's Laboratories"), ("TAK", "Takeda Pharmaceutical"), ("HLN", "Haleon"), ("OGN", "Organon &"), ("BHC", "Bausch Health Companies"), ("AMRX", "Amneal Pharmaceuticals"), ("ALKS", "Alkermes"), ("PRGO", "Perrigo"), ("ELAN", "Elanco Animal Health Incorporat"), ("LNTH", "Lantheus Holdings"),
+    ],
+    "biotechnology": [
+        ("ARGX", "argenx SE"), ("LEGN", "Legend Biotech"), ("MDGL", "Madrigal Pharmaceuticals"), ("INSM", "Insmed"), ("IONS", "Ionis Pharmaceuticals"), ("RARE", "Ultragenyx Pharmaceutical"), ("PCVX", "Vaxcyte"), ("KRYS", "Krystal Biotech"), ("CYTK", "Cytokinetics"), ("RVMD", "Revolution Medicines"), ("VKTX", "Viking Therapeutics"), ("SMMT", "Summit Therapeutics"), ("ACAD", "ACADIA Pharmaceuticals"), ("HALO", "Halozyme Therapeutics"), ("TGTX", "TG Therapeutics"), ("AXSM", "Axsome Therapeutics"), ("BBIO", "BridgeBio Pharma"), ("IMVT", "Immunovant"), ("ROIV", "Roivant Sciences"),
+    ],
+    "medical-devices-tools": [
+        ("TFX", "Teleflex"), ("STE", "STERIS"), ("COO", "The Cooper Companies"), ("PEN", "Penumbra"), ("GMED", "Globus Medical"), ("INSP", "Inspire Medical Systems"), ("TNDM", "Tandem Diabetes Care"), ("ICUI", "ICU Medical"), ("TECH", "Bio-Techne"), ("RVTY", "Revvity"), ("CRL", "Charles River Laboratories Inte"), ("MEDP", "Medpace Holdings"), ("BRKR", "Bruker"), ("WST", "West Pharmaceutical Services, I"), ("BIO", "Bio-Rad Laboratories"),
+    ],
+    "managed-care-services": [
+        ("EHC", "Encompass Health"), ("ACHC", "Acadia Healthcare Company"), ("OSCR", "Oscar Health"), ("ALHC", "Alignment Healthcare"), ("CLOV", "Clover Health Investments"), ("PRVA", "Privia Health Group"), ("CHE", "Chemed"), ("HQY", "HealthEquity"),
+    ],
+    "autos": [
+        ("HOG", "Harley-Davidson"), ("THO", "Thor Industries"), ("PII", "Polaris"), ("LEA", "Lear"), ("BWA", "BorgWarner"), ("ALV", "Autoliv"), ("GNTX", "Gentex"), ("ADNT", "Adient"), ("GT", "The Goodyear Tire & Rubber Comp"), ("VFS", "VinFast Auto"),
+    ],
+    "specialty-retail": [
+        ("AAP", "Advance Auto Parts"), ("FIVE", "Five Below"), ("OLLI", "Ollie's Bargain Outlet"), ("ASO", "Academy Sports and Outdoors, In"), ("LAD", "Lithia Motors"), ("PAG", "Penske Automotive Group"), ("AN", "AutoNation"), ("CVNA", "Carvana"), ("RH", "RH"), ("BBWI", "Bath & Body Works"), ("GAP", "Gap"), ("ANF", "Abercrombie & Fitch"), ("AEO", "American Eagle Outfitters"), ("URBN", "Urban Outfitters"), ("SIG", "Signet Jewelers"), ("MUSA", "Murphy USA"),
+    ],
+    "hotels-restaurants-leisure": [
+        ("WING", "Wingstop"), ("TXRH", "Texas Roadhouse"), ("CAVA", "CAVA Group"), ("SHAK", "Shake Shack"), ("BROS", "Dutch Bros"), ("H", "Hyatt Hotels"), ("WH", "Wyndham Hotels & Resorts"), ("HGV", "Hilton Grand Vacations"), ("VAC", "Marriott Vacations Worldwide"), ("PLNT", "Planet Fitness"), ("LTH", "Life Time"), ("FUN", "Six Flags Entertainment Corpora"), ("CZR", "Caesars Entertainment"), ("RRR", "Red Rock Resorts"), ("BYD", "Boyd Gaming"), ("PENN", "PENN Entertainment"), ("MTN", "Vail Resorts"),
+    ],
+    "apparel-luxury": [
+        ("UAA", "Under Armour"), ("VFC", "V.F."), ("COLM", "Columbia Sportswear"), ("LEVI", "Levi Strauss &"), ("KTB", "Kontoor Brands"), ("CPRI", "Capri"), ("SHOO", "Steven Madden"), ("WWW", "Wolverine World Wide"), ("CRI", "Carter's"), ("GOOS", "Canada Goose"), ("BIRK", "Birkenstock"),
+    ],
+    "food-beverage": [
+        ("POST", "Post Holdings"), ("FLO", "Flowers Foods"), ("BRBR", "BellRing Brands"), ("SMPL", "The Simply Good Foods"), ("UTZ", "Utz Brands"), ("LW", "Lamb Weston Holdings"), ("INGR", "Ingredion"), ("FRPT", "Freshpet"), ("SAM", "Boston Beer Company"), ("COKE", "Coca-Cola Consolidated"), ("FIZZ", "National Beverage"), ("FMX", "Fomento Economico Mexicano"),
+    ],
+    "household-personal": [
+        ("ENR", "Energizer Holdings"), ("SPB", "Spectrum Brands Holdings"), ("EPC", "Edgewell Personal Care"), ("HELE", "Helen of Troy"), ("NWL", "Newell Brands"), ("COTY", "Coty"), ("ELF", "e.l.f. Beauty"), ("IPAR", "Interparfums"), ("CENT", "Central Garden & Pet"),
+    ],
+    "staples-retail": [
+        ("PSMT", "PriceSmart"), ("GO", "Grocery Outlet"), ("IMKTA", "Ingles Markets"), ("ACI", "Albertsons Companies"), ("CHEF", "The Chefs' Warehouse"), ("UNFI", "United Natural Foods"), ("ANDE", "The Andersons"), ("PFGC", "Performance Food"),
+    ],
+    "integrated-exploration": [
+        ("CRGY", "Crescent Energy"), ("MGY", "Magnolia Oil & Gas"), ("MTDR", "Matador Resources"), ("SM", "SM Energy"), ("NOG", "Northern Oil and Gas"), ("CHRD", "Chord Energy"), ("PR", "Permian Resources"), ("OVV", "Ovintiv"), ("RRC", "Range Resources"), ("AR", "Antero Resources"), ("CNX", "CNX Resources"), ("CRC", "California Resources Corporatio"),
+    ],
+    "oilfield-services": [
+        ("LBRT", "Liberty Energy"), ("PTEN", "Patterson-UTI Energy"), ("NE", "Noble"), ("VAL", "Valaris"), ("OII", "Oceaneering International"), ("AROC", "Archrock"), ("TDW", "Tidewater"), ("WHD", "Cactus"), ("XPRO", "Expro"), ("RES", "RPC"), ("NBR", "Nabors Industries"),
+    ],
+    "midstream-refining": [
+        ("HESM", "Hess Midstream LP"), ("AM", "Antero Midstream"), ("WES", "Western Midstream Partners, LP"), ("KNTK", "Kinetik"), ("CQP", "Cheniere Energy Partners, LP"), ("TRP", "TC Energy"), ("ENB", "Enbridge"), ("PBA", "Pembina Pipeline"), ("SUN", "Sunoco LP"), ("PARR", "Par Pacific Holdings"), ("CVI", "CVR Energy"), ("DK", "Delek US Holdings"), ("PBF", "PBF Energy"),
+    ],
+    "aerospace-defense": [
+        ("MRCY", "Mercury Systems"), ("AVAV", "AeroVironment"), ("AIR", "AAR"), ("ATRO", "Astronics"), ("VSEC", "VSE"), ("DCO", "Ducommun"), ("ESLT", "Elbit Systems"), ("CAE", "CAE"), ("FTAI", "FTAI Aviation"), ("AER", "AerCap"),
+    ],
+    "machinery-electrical": [
+        ("SNA", "Snap-On"), ("SWK", "Stanley Black & Decker"), ("LECO", "Lincoln Electric Holdings"), ("GGG", "Graco"), ("NDSN", "Nordson"), ("TKR", "Timken"), ("RBC", "RBC Bearings"), ("FLS", "Flowserve"), ("CR", "Crane"), ("WTS", "Watts Water Technologies"), ("MLI", "Mueller Industries"), ("AIT", "Applied Industrial Technologies"), ("AGCO", "AGCO"), ("OSK", "Oshkosh"), ("ALSN", "Allison Transmission Holdings"), ("GNRC", "Generac Holdlings"), ("AYI", "Acuity"), ("AOS", "A.O. Smith"), ("XYL", "Xylem"), ("PNR", "Pentair plc."), ("IEX", "IDEX"), ("TEX", "Terex"),
+    ],
+    "transportation-logistics": [
+        ("KNX", "Knight-Swift Transportation Hol"), ("SAIA", "Saia"), ("LSTR", "Landstar System"), ("WERN", "Werner Enterprises"), ("ARCB", "ArcBest"), ("HUBG", "Hub Group"), ("RXO", "RXO"), ("GXO", "GXO Logistics"), ("UHAL", "U-Haul"), ("R", "Ryder System"), ("CAR", "Avis Budget Group"), ("HTZ", "Hertz Global Holdings"), ("MATX", "Matson"), ("KEX", "Kirby"), ("ZIM", "ZIM Integrated Shipping Service"), ("UBER", "Uber Technologies"), ("LYFT", "Lyft"), ("JBLU", "JetBlue Airways"), ("ALK", "Alaska Air Group"), ("SKYW", "SkyWest"),
+    ],
+    "chemicals": [
+        ("EMN", "Eastman Chemical"), ("CE", "Celanese"), ("HUN", "Huntsman"), ("OLN", "Olin"), ("WLK", "Westlake"), ("AXTA", "Axalta Coating Systems"), ("ASH", "Ashland"), ("CC", "Chemours"), ("AVNT", "Avient"), ("FUL", "H. B. Fuller"), ("SXT", "Sensient Technologies Corporati"), ("NEU", "NewMarket"), ("TROX", "Tronox"), ("MEOH", "Methanex"), ("ESI", "Element Solutions"), ("HWKN", "Hawkins"), ("IOSP", "Innospec"),
+    ],
+    "metals-mining": [
+        ("CMC", "Commercial Metals"), ("CENX", "Century Aluminum"), ("ATI", "ATI"), ("CRS", "Carpenter Technology Corporatio"), ("SID", "Companhia Siderurgica Nacional"), ("MT", "Arcelor Mittal NY Registry Shar"), ("PKX", "POSCO"), ("GGB", "Gerdau"), ("HL", "Hecla Mining"), ("CDE", "Coeur Mining"), ("PAAS", "Pan American Silver"), ("AG", "First Majestic Silver"), ("GFI", "Gold Fields"), ("HMY", "Harmony Gold Mining"), ("AU", "AngloGold Ashanti"), ("BTG", "B2Gold"), ("EGO", "Eldorado Gold"), ("OR", "OR Royalties"), ("USAR", "USA Rare Earth"), ("UUUU", "Energy Fuels"), ("LAC", "Lithium Americas"), ("SQM", "Sociedad Quimica y Minera"),
+    ],
+    "construction-packaging": [
+        ("JHX", "James Hardie Industries plc."), ("KNF", "Knife Riv"), ("LPX", "Louisiana-Pacific"), ("WY", "Weyerhaeuser"), ("RYN", "Rayonier"), ("SLGN", "Silgan"), ("SON", "Sonoco Products"), ("ATR", "AptarGroup"), ("OC", "Owens Corning"), ("BLDR", "Builders FirstSource"), ("MAS", "Masco"), ("UFPI", "UFP Industries"),
+    ],
+    "regulated-electric": [
+        ("AVA", "Avista"), ("BKH", "Black Hills"), ("IDA", "IDACORP"), ("MGEE", "MGE Energy"), ("NWE", "NorthWestern Energy Group"), ("OGE", "OGE Energy"), ("PNW", "Pinnacle West Capital Corporati"), ("POR", "Portland General Electric"), ("EVRG", "Evergy"), ("LNT", "Alliant Energy"),
+    ],
+    "multi-gas-water": [
+        ("NJR", "NewJersey Resources"), ("SR", "Spire"), ("SWX", "Southwest Gas Holdings"), ("OGS", "ONE Gas"), ("CPK", "Chesapeake Utilities Corporatio"), ("MDU", "MDU Resources Group"), ("AWR", "American States Water"), ("CWT", "Watermark Utilities"), ("MSEX", "Middlesex Water"), ("BIPC", "Brookfield Infrastructure Corpo"),
+    ],
+    "independent-power": [
+        ("BEPC", "Brookfield Renewable Corporatio"), ("ENLT", "Enlight Renewable Energy"), ("HASI", "HA Sustainable Infrastructure C"), ("NRGV", "Energy Vault Holdings"),
+    ],
+    "data-center-specialty-reits": [
+        ("EPR", "EPR Properties"), ("LAND", "Gladstone Land"), ("SAFE", "Safehold"),
+    ],
+    "industrial-retail-reits": [
+        ("MAC", "Macerich"), ("SKT", "Tanger"), ("SITC", "SITE Centers"), ("AKR", "Acadia Realty Trust"), ("UE", "Urban Edge Properties"), ("IVT", "InvenTrust Properties"), ("LXP", "LXP Industrial Trust"), ("COLD", "Americold Realty Trust"), ("WPC", "W. P. Carey"), ("TRNO", "Terreno Realty"),
+    ],
+    "residential-healthcare-reits": [
+        ("IRT", "Independence Realty Trust"), ("NXRT", "NexPoint Residential Trust"), ("ELME", "Elme Communities"), ("UMH", "UMH Properties"), ("OHI", "Omega Healthcare Investors"), ("SBRA", "Sabra Health Care REIT"), ("NHI", "National Health Investors"), ("LTC", "LTC Properties"), ("CTRE", "CareTrust REIT"), ("HR", "Healthcare Realty Trust Incorpo"),
+    ],
+    "quantum-computing": [
+        ("HON", "Honeywell"), ("COHR", "Coherent"), ("FORM", "FormFactor"),
+    ],
+    "ai-infrastructure": [
+        ("WULF", "TeraWulf"), ("CIFR", "Cipher Digital"), ("BTDR", "Bitdeer Technologies"), ("HUT", "Hut 8"), ("HPE", "Hewlett Packard Enterprise"), ("NTAP", "NetApp"), ("PSTG", "Pure Storage"), ("COHR", "Coherent"), ("LITE", "Lumentum"), ("CIEN", "Ciena"), ("FN", "Fabrinet"), ("CRDO", "Credo Technology"), ("ALAB", "Astera Labs"), ("MU", "Micron"), ("EQIX", "Equinix"), ("DLR", "Digital Realty"), ("VICR", "Vicor"), ("POWL", "Powell Industries"), ("ETN", "Eaton"), ("GEV", "GE Vernova"), ("CEG", "Constellation Energy"), ("VST", "Vistra"), ("TLN", "Talen Energy"),
+    ],
+    "ai-software": [
+        ("INOD", "Innodata"), ("ZETA", "Zeta Global"), ("SDGR", "Schrodinger"), ("RXRX", "Recursion Pharmaceuticals"), ("VERI", "Veritone"), ("AISP", "Airship AI Holdings"), ("DOCS", "Doximity"), ("UPST", "Upstart Holdings"), ("AEYE", "AudioEye"), ("ADBE", "Adobe"), ("CRM", "Salesforce"), ("NOW", "ServiceNow"), ("MSFT", "Microsoft"), ("META", "Meta Platforms"), ("GOOGL", "Alphabet"),
+    ],
+    "cybersecurity": [
+        ("VRNS", "Varonis Systems"), ("SAIL", "SailPoint"), ("RBRK", "Rubrik"), ("AKAM", "Akamai"), ("OSPN", "OneSpan"), ("RDWR", "Radware"), ("ATEN", "A10 Networks"), ("NTSK", "Netskope"), ("FFIV", "F5"),
+    ],
+    "cloud-data-infrastructure": [
+        ("ORCL", "Oracle"), ("NET", "Cloudflare"), ("AKAM", "Akamai"), ("TWLO", "Twilio"), ("DT", "Dynatrace"), ("PSTG", "Pure Storage"), ("NTAP", "NetApp"), ("CVLT", "Commvault Systems"), ("BOX", "Box"), ("DBX", "Dropbox"), ("FROG", "JFrog"),
+    ],
+    "robotics-automation": [
+        ("RR", "Richtech Robotics"), ("PDYN", "Palladyne AI"), ("ZBRA", "Zebra Technologies"), ("TSLA", "Tesla"),
+    ],
+    "space-technology": [
+        ("SPIR", "Spire Global"), ("BKSY", "BlackSky Technology"), ("SIDU", "Sidus Space"), ("MNTS", "Momentus"), ("VOYG", "Voyager Technologies"), ("FLY", "Firefly Aerospace"), ("LHX", "L3Harris"), ("KTOS", "Kratos Defense & Security Solut"),
+    ],
+    "autonomy-evtol": [
+        ("AUR", "Aurora Innovation"), ("PONY", "Pony AI"), ("WRD", "WERIDE INC."), ("EH", "EHang"), ("EVTL", "Vertical Aerospace"), ("HSAI", "Hesai"), ("ARBE", "Arbe Robotics"), ("INVZ", "Innoviz Technologies"), ("EVEX", "Eve Holding"),
+    ],
+    "nuclear-nextgen-power": [
+        ("UEC", "Uranium Energy"), ("UUUU", "Energy Fuels"), ("DNN", "Denison Mines"), ("NXE", "Nexgen Energy"), ("URG", "Ur Energy"), ("FLR", "Fluor"), ("ASPI", "ASP Isotopes"),
+    ],
+    "crypto-digital-assets": [
+        ("BTBT", "Bit Digital"), ("HUT", "Hut 8"), ("CIFR", "Cipher Digital"), ("WULF", "TeraWulf"), ("BTDR", "Bitdeer Technologies"), ("CORZ", "Core Scientific"), ("CRCL", "Circle Internet Group"), ("BLSH", "Bullish"), ("GEMI", "Gemini Space Station"), ("BMNR", "BitMine Immersion Technologies"), ("SBET", "SharpLink"), ("BKKT", "Bakkt"), ("CAN", "Canaan"),
+    ],
+}
+
+_NEW_0010: list[dict] = [
+    {"sector": "technology", "slug": "photonics-optical", "name": "Photonics & Optical Networking", "group": "Emerging technologies", "since": "0010", "symbols": [
+        ("COHR", "Coherent"), ("LITE", "Lumentum"), ("AAOI", "Applied Optoelectronics"), ("FN", "Fabrinet"), ("CIEN", "Ciena"), ("VIAV", "Viavi Solutions"), ("LWLG", "Lightwave Logic"), ("POET", "POET Technologies"), ("IPGP", "IPG Photonics"), ("LASR", "nLIGHT"),
+    ]},
+    {"sector": "technology", "slug": "drones-defense-tech", "name": "Drones & Defense Tech", "group": "Emerging technologies", "since": "0010", "symbols": [
+        ("AVAV", "AeroVironment"), ("KTOS", "Kratos Defense & Security Solut"), ("RCAT", "Red Cat Holdings"), ("ONDS", "Ondas"), ("AXON", "Axon Enterprise"), ("PLTR", "Palantir"), ("DPRO", "Draganfly"), ("UMAC", "Unusual Machines"),
+    ]},
+    {"sector": "technology", "slug": "advanced-manufacturing", "name": "Advanced Manufacturing & 3D Printing", "group": "Emerging technologies", "since": "0010", "symbols": [
+        ("SSYS", "Stratasys"), ("DDD", "3D Systems"), ("XMTR", "Xometry"), ("PRLB", "Proto Labs"), ("MTLS", "Materialise"), ("NNDM", "Nano Dimension"),
+    ]},
+    {"sector": "technology", "slug": "ai-chips-custom-silicon", "name": "AI Chips & Custom Silicon", "group": "Semiconductors & Semiconductor Equipment", "since": "0010", "symbols": [
+        ("NVDA", "NVIDIA"), ("AVGO", "Broadcom"), ("AMD", "AMD"), ("MRVL", "Marvell"), ("ARM", "Arm"), ("ALAB", "Astera Labs"), ("CRDO", "Credo Technology"), ("INTC", "Intel"), ("QCOM", "Qualcomm"), ("CEVA", "CEVA"),
+    ]},
+    {"sector": "technology", "slug": "memory-storage-semis", "name": "Memory & Storage Semiconductors", "group": "Semiconductors & Semiconductor Equipment", "since": "0010", "symbols": [
+        ("MU", "Micron"), ("WDC", "Western Digital"), ("STX", "Seagate"), ("SNDK", "Sandisk"), ("SIMO", "Silicon Motion Technology Corpo"), ("RMBS", "Rambus"), ("MRAM", "Everspin Technologies"),
+    ]},
+    {"sector": "technology", "slug": "analog-power-semis", "name": "Analog & Power Semiconductors", "group": "Semiconductors & Semiconductor Equipment", "since": "0010", "symbols": [
+        ("TXN", "Texas Instruments"), ("ADI", "Analog Devices"), ("MCHP", "Microchip"), ("NXPI", "NXP Semiconductors"), ("ON", "onsemi"), ("MPWR", "Monolithic Power Systems"), ("POWI", "Power Integrations"), ("WOLF", "Wolfspeed"), ("NVTS", "Navitas Semiconductor Corporati"), ("VSH", "Vishay Intertechnology"), ("DIOD", "Diodes"), ("AOSL", "Alpha and Omega Semiconductor L"), ("SLAB", "Silicon Laboratories"), ("SITM", "SiTime"), ("ALGM", "Allegro MicroSystems"), ("STM", "STMicroelectronics"),
+    ]},
+    {"sector": "technology", "slug": "adtech", "name": "Advertising Technology", "group": "Tech-adjacent", "since": "0010", "adjacent": True, "gics_sector": "Communication Services", "symbols": [
+        ("APP", "Applovin"), ("TTD", "The Trade Desk"), ("MGNI", "Magnite"), ("PUBM", "PubMatic"), ("CRTO", "Criteo"), ("DV", "DoubleVerify Holdings"), ("IAS", "Integral Ad Science"), ("ZETA", "Zeta Global"), ("TBLA", "Taboola.com"),
+    ]},
+    {"sector": "technology", "slug": "edtech", "name": "Education Technology", "group": "Tech-adjacent", "since": "0010", "adjacent": True, "gics_sector": "Consumer Discretionary", "symbols": [
+        ("DUOL", "Duolingo"), ("CHGG", "Chegg"), ("COUR", "Coursera"), ("LRN", "Stride"),
+    ]},
+    {"sector": "healthcare", "slug": "genomics-gene-editing", "name": "Genomics & Gene Editing", "group": "Emerging themes", "since": "0010", "symbols": [
+        ("CRSP", "CRISPR Therapeutics"), ("NTLA", "Intellia Therapeutics"), ("BEAM", "Beam Therapeutics"), ("EDIT", "Editas Medicine"), ("TWST", "Twist Bioscience"), ("PACB", "Pacific Biosciences of Californ"), ("ILMN", "Illumina"), ("TXG", "10x Genomics"), ("RXRX", "Recursion Pharmaceuticals"), ("SANA", "Sana Biotechnology"),
+    ]},
+    {"sector": "healthcare", "slug": "digital-health", "name": "Digital Health & Health Tech", "group": "Emerging themes", "since": "0010", "symbols": [
+        ("TDOC", "Teladoc Health"), ("HIMS", "Hims & Hers Health"), ("TEM", "Tempus AI"), ("DOCS", "Doximity"), ("VEEV", "Veeva Systems"), ("DXCM", "Dexcom"), ("PODD", "Insulet"), ("HQY", "HealthEquity"), ("LFST", "LifeStance Health Group"), ("PHR", "Phreesia"),
+    ]},
+    {"sector": "healthcare", "slug": "obesity-metabolic", "name": "Obesity & Metabolic Health", "group": "Emerging themes", "since": "0010", "symbols": [
+        ("LLY", "Eli Lilly"), ("NVO", "Novo Nordisk"), ("VKTX", "Viking Therapeutics"), ("AMGN", "Amgen"), ("GPCR", "Structure Therapeutics"), ("MDGL", "Madrigal Pharmaceuticals"),
+    ]},
+    {"sector": "consumer-discretionary", "slug": "homebuilders-building-products", "name": "Homebuilders & Building Products", "group": None, "since": "0010", "symbols": [
+        ("DHI", "D.R. Horton"), ("LEN", "Lennar"), ("PHM", "PulteGroup"), ("NVR", "NVR"), ("TOL", "Toll Brothers"), ("KBH", "KB Home"), ("MTH", "Meritage Homes"), ("CCS", "Century Communities"), ("MHO", "M/I Homes"), ("BLDR", "Builders FirstSource"), ("MAS", "Masco"), ("FBIN", "Fortune Brands Innovations"), ("OC", "Owens Corning"),
+    ]},
+    {"sector": "consumer-discretionary", "slug": "online-travel", "name": "Online Travel & Booking", "group": None, "since": "0010", "symbols": [
+        ("BKNG", "Booking Holdings"), ("EXPE", "Expedia Group"), ("TRIP", "TripAdvisor"), ("ABNB", "Airbnb"), ("MMYT", "MakeMyTrip"), ("SABR", "Sabre"),
+    ]},
+    {"sector": "consumer-discretionary", "slug": "sports-betting-igaming", "name": "Sports Betting & iGaming", "group": "Emerging themes", "since": "0010", "symbols": [
+        ("DKNG", "DraftKings"), ("FLUT", "Flutter Entertainment"), ("RSI", "Rush Street Interactive"), ("PENN", "PENN Entertainment"), ("CZR", "Caesars Entertainment"), ("GENI", "Genius Sports"), ("SGHC", "Super"),
+    ]},
+    {"sector": "consumer-staples", "slug": "alcohol-spirits", "name": "Alcoholic Beverages & Spirits", "group": None, "since": "0010", "symbols": [
+        ("STZ", "Constellation Brands"), ("TAP", "Molson Coors Beverage"), ("SAM", "Boston Beer Company"), ("BUD", "Anheuser-Busch Inbev"), ("DEO", "Diageo"), ("MGPI", "MGP Ingredients"),
+    ]},
+    {"sector": "energy", "slug": "clean-energy", "name": "Solar & Clean Energy", "group": "Emerging themes", "since": "0010", "symbols": [
+        ("FSLR", "First Solar"), ("ENPH", "Enphase Energy"), ("SEDG", "SolarEdge Technologies"), ("RUN", "Sunrun"), ("ARRY", "Array Technologies"), ("SHLS", "Shoals Technologies Group"), ("CSIQ", "Canadian Solar"), ("JKS", "Jinko"), ("PLUG", "Plug Power"), ("BE", "Bloom Energy"), ("FCEL", "FuelCell Energy"), ("BLDP", "Ballard Power Systems"),
+    ]},
+    {"sector": "energy", "slug": "uranium-nuclear-fuel", "name": "Uranium & Nuclear Fuel", "group": "Emerging themes", "since": "0010", "symbols": [
+        ("CCJ", "Cameco"), ("UEC", "Uranium Energy"), ("UUUU", "Energy Fuels"), ("DNN", "Denison Mines"), ("NXE", "Nexgen Energy"), ("LEU", "Centrus Energy"), ("URG", "Ur Energy"), ("UROY", "Uranium Royalty"),
+    ]},
+    {"sector": "energy", "slug": "natural-gas-lng", "name": "Natural Gas & LNG", "group": None, "since": "0010", "symbols": [
+        ("LNG", "Cheniere Energy"), ("NFE", "New Fortress Energy"), ("NEXT", "NextDecade"), ("CQP", "Cheniere Energy Partners, LP"), ("EQT", "EQT"), ("AR", "Antero Resources"), ("RRC", "Range Resources"), ("EXE", "Expand Energy"), ("CNX", "CNX Resources"),
+    ]},
+    {"sector": "energy", "slug": "coal", "name": "Coal & Fuels", "group": None, "since": "0010", "symbols": [
+        ("BTU", "Peabody Energy"), ("AMR", "Alpha Metallurgical Resources"), ("HCC", "Warrior Met Coal"), ("METC", "Ramaco Resources"),
+    ]},
+    {"sector": "industrials", "slug": "airlines", "name": "Airlines & Aviation Services", "group": None, "since": "0010", "symbols": [
+        ("DAL", "Delta Air Lines"), ("UAL", "United Airlines Holdings"), ("LUV", "Southwest Airlines"), ("AAL", "American Airlines Group"), ("ALK", "Alaska Air Group"), ("JBLU", "JetBlue Airways"), ("SKYW", "SkyWest"), ("ULCC", "Frontier"), ("ALGT", "Allegiant Travel"),
+    ]},
+    {"sector": "industrials", "slug": "electrical-power-infrastructure", "name": "Electrical & Power Infrastructure", "group": "Emerging themes", "since": "0010", "symbols": [
+        ("ETN", "Eaton"), ("VRT", "Vertiv Holdings, LLC"), ("GEV", "GE Vernova"), ("HUBB", "Hubbell"), ("NVT", "nVent Electric"), ("POWL", "Powell Industries"), ("PRIM", "Primoris Services"), ("PWR", "Quanta Services"), ("EMR", "Emerson"), ("AYI", "Acuity"), ("AAON", "AAON"), ("FIX", "Comfort Systems USA"), ("MTZ", "MasTec"),
+    ]},
+    {"sector": "industrials", "slug": "engineering-construction", "name": "Engineering & Construction", "group": None, "since": "0010", "symbols": [
+        ("PWR", "Quanta Services"), ("EME", "EMCOR Group"), ("FIX", "Comfort Systems USA"), ("MTZ", "MasTec"), ("J", "Jacobs Solutions"), ("ACM", "AECOM"), ("STRL", "Sterling Infrastructure"), ("PRIM", "Primoris Services"), ("KBR", "KBR"), ("TTEK", "Tetra Tech"), ("DY", "Dycom Industries"), ("APG", "APi"),
+    ]},
+    {"sector": "industrials", "slug": "waste-environmental", "name": "Waste & Environmental Services", "group": None, "since": "0010", "symbols": [
+        ("WM", "Waste Management"), ("RSG", "Republic Services"), ("WCN", "Waste Connections"), ("CLH", "Clean Harbors"), ("CWST", "Casella Waste Systems"), ("PCT", "PureCycle Technologies"),
+    ]},
+    {"sector": "industrials", "slug": "professional-hr-services", "name": "Professional & HR Services", "group": None, "since": "0010", "symbols": [
+        ("ADP", "Automatic Data Processing"), ("PAYX", "Paychex"), ("RHI", "Robert Half"), ("MAN", "ManpowerGroup"), ("KFRC", "Kforce"), ("TNET", "TriNet Group"),
+    ]},
+    {"sector": "materials", "slug": "critical-minerals", "name": "Critical Minerals & Rare Earths", "group": "Emerging themes", "since": "0010", "symbols": [
+        ("MP", "MP Materials"), ("USAR", "USA Rare Earth"), ("UUUU", "Energy Fuels"), ("LAC", "Lithium Americas"), ("ALB", "Albemarle"), ("SQM", "Sociedad Quimica y Minera"), ("TMC", "TMC the metals company"), ("NB", "NioCorp Developments"),
+    ]},
+    {"sector": "materials", "slug": "agriculture-fertilizers", "name": "Agriculture & Fertilizers", "group": None, "since": "0010", "symbols": [
+        ("CF", "CF Industries Holdings"), ("MOS", "Mosaic"), ("NTR", "Nutrien"), ("CTVA", "Corteva"), ("FMC", "FMC"), ("ADM", "Archer-Daniels-Midland"), ("BG", "Bunge"), ("LNN", "Lindsay"),
+    ]},
+    {"sector": "materials", "slug": "gold-silver-miners", "name": "Gold & Silver Miners", "group": None, "since": "0010", "symbols": [
+        ("NEM", "Newmont"), ("AEM", "Agnico Eagle Mines"), ("GOLD", "Gold.com"), ("B", "Barrick Mining"), ("WPM", "Wheaton Precious Metals"), ("FNV", "Franco-Nevada"), ("KGC", "Kinross Gold"), ("AU", "AngloGold Ashanti"), ("HMY", "Harmony Gold Mining"), ("GFI", "Gold Fields"), ("PAAS", "Pan American Silver"), ("AG", "First Majestic Silver"), ("HL", "Hecla Mining"), ("CDE", "Coeur Mining"), ("EGO", "Eldorado Gold"), ("OR", "OR Royalties"), ("BTG", "B2Gold"), ("RGLD", "Royal Gold"), ("SSRM", "SSR Mining"),
+    ]},
+    {"sector": "financials", "slug": "exchanges-financial-data", "name": "Exchanges & Financial Data", "group": None, "since": "0010", "symbols": [
+        ("ICE", "Intercontinental Exchange"), ("CME", "CME"), ("NDAQ", "Nasdaq"), ("CBOE", "Cboe Global Markets"), ("SPGI", "S&P Global"), ("MCO", "Moody's"), ("MSCI", "MSCI"), ("FDS", "FactSet Research Systems"), ("VRSK", "Verisk Analytics"), ("MKTX", "MarketAxess Holdings"), ("TRU", "TransUnion"), ("EFX", "Equifax"),
+    ]},
+    {"sector": "financials", "slug": "consumer-finance", "name": "Consumer Finance & Lenders", "group": None, "since": "0010", "symbols": [
+        ("COF", "Capital One"), ("SYF", "Synchrony Financial"), ("AXP", "American Express"), ("ALLY", "Ally Financial"), ("SOFI", "SoFi Technologies"), ("UPST", "Upstart Holdings"), ("AFRM", "Affirm"), ("OMF", "OneMain Holdings"), ("ENVA", "Enova International"), ("WRLD", "World Acceptance"),
+    ]},
+    {"sector": "financials", "slug": "insurance-brokers", "name": "Insurance Brokers", "group": None, "since": "0010", "symbols": [
+        ("AJG", "Arthur J. Gallagher &"), ("AON", "Aon"), ("BRO", "Brown & Brown"), ("WTW", "Willis Towers Watson Public Lim"), ("MRSH", "Marsh"),
+    ]},
+    {"sector": "financials", "slug": "mortgage-title", "name": "Mortgage & Title Finance", "group": None, "since": "0010", "symbols": [
+        ("RKT", "Rocket Companies"), ("UWMC", "UWM"), ("PFSI", "PennyMac Financial Services, In"), ("FNF", "Fidelity National Financial, In"), ("FAF", "First American"), ("ESNT", "Essent"), ("NMIH", "NMI"), ("ACT", "Enact Holdings"),
+    ]},
+    {"sector": "real-estate", "slug": "office-hospitality-reits", "name": "Office & Hospitality REITs", "group": None, "since": "0010", "symbols": [
+        ("BXP", "BXP"), ("VNO", "Vornado Realty Trust"), ("KRC", "Kilroy Realty"), ("SLG", "SL Green Realty"), ("HIW", "Highwoods Properties"), ("CUZ", "Cousins Properties"), ("PK", "Park Hotels & Resorts"), ("HST", "Host Hotels & Resorts"), ("RHP", "Ryman Hospitality Properties, I"), ("SHO", "Sunstone Hotel Investors"), ("APLE", "Apple Hospitality REIT"), ("DRH", "Diamondrock Hospitality"),
+    ]},
+    {"sector": "real-estate", "slug": "self-storage-single-family", "name": "Self-Storage & Single-Family Rental", "group": None, "since": "0010", "symbols": [
+        ("PSA", "Public Storage"), ("EXR", "Extra Space Storage"), ("CUBE", "CubeSmart"), ("INVH", "Invitation Homes"), ("AMH", "American Homes 4 Rent"),
+    ]},
+    {"sector": "real-estate", "slug": "real-estate-services", "name": "Real Estate Services & PropTech", "group": None, "since": "0010", "symbols": [
+        ("CBRE", "CBRE"), ("JLL", "Jones Lang LaSalle"), ("CWK", "Cushman & Wakefield"), ("CSGP", "CoStar Group"), ("Z", "Zillow Group"), ("OPEN", "Opendoor Technologies"), ("COMP", "Compass"), ("RMAX", "RE/MAX Holdings"), ("FSV", "FirstService"), ("NMRK", "Newmark Group"),
+    ]},
+]
+
+
+VERSIONS = ("0007", "0008", "0010")      # taxonomy versions, oldest first (= migration numbers)
+LATEST = VERSIONS[-1]
+
+# New subsectors join their sector, then every subsector gets its per-version additions.
+_by_sector = {_s["slug"]: _s for _s in TAXONOMY}
+_by_sector["technology"]["subsectors"].extend(_NEW_SUBSECTORS)
+for _n in _NEW_0010:
+    _by_sector[_n["sector"]]["subsectors"].append({k: v for k, v in _n.items() if k != "sector"})
 for _sec in TAXONOMY:
     for _sub in _sec["subsectors"]:
-        _sub["more"] = _MORE.get(_sub["slug"], [])
         _sub.setdefault("since", "0007")
-TAXONOMY[0]["subsectors"].extend({**s, "more": []} for s in _NEW_SUBSECTORS)
+        _sub["adds"] = {"0007": [], "0008": _MORE.get(_sub["slug"], []), "0010": _ADDS_0010.get(_sub["slug"], [])}
 
 
 def all_subsectors() -> list[tuple[dict, dict]]:
@@ -484,23 +763,29 @@ def all_subsectors() -> list[tuple[dict, dict]]:
     return [(sec, sub) for sec in TAXONOMY for sub in sec["subsectors"]]
 
 
-def seed_symbols(sub: dict, stage: str) -> list[tuple[str, str]]:
-    """Default (ticker, name) pairs of a subsector: ``"0007"`` = what migration 0007
-    seeded, ``"latest"`` = everything currently defined."""
-    return list(sub["symbols"]) if stage == "0007" else list(sub["symbols"]) + list(sub["more"])
+def seed_symbols(sub: dict, upto: str = LATEST) -> list[tuple[str, str]]:
+    """Default (ticker, name) pairs of a subsector as of taxonomy version ``upto``
+    (the subsector's own ``symbols`` count from the version it was created in)."""
+    if sub["since"] > upto:
+        return []
+    out = list(sub["symbols"])
+    for v in VERSIONS:
+        if v <= upto:
+            out += sub["adds"][v]
+    return out
 
 
 def default_symbols(subsector_slug: str) -> list[str]:
     for _sec, sub in all_subsectors():
         if sub["slug"] == subsector_slug:
-            return [t for t, _ in seed_symbols(sub, "latest")]
+            return [t for t, _ in seed_symbols(sub)]
     return []
 
 
 # Ticker → company name for every default constituent (user-added tickers fall
 # back to the quote provider's name).
 SYMBOL_NAMES: dict[str, str] = {
-    t: n for _sec, sub in all_subsectors() for t, n in seed_symbols(sub, "latest")
+    t: n for _sec, sub in all_subsectors() for t, n in seed_symbols(sub)
 }
 
 # Default constituents that file their financials in a non-USD currency (checked
@@ -508,37 +793,84 @@ SYMBOL_NAMES: dict[str, str] = {
 # providers can mix currencies (a TWD market cap, or USD market cap / TWD revenue),
 # so currency-dependent figures are not trusted for them (see subsectors._reduce_profile).
 NON_USD_REPORTERS: dict[str, str] = {
-    "TSM": "TWD", "ASML": "EUR", "NOK": "EUR", "SPOT": "EUR", "ERIC": "SEK",
-    "NVO": "DKK", "TM": "JPY", "BABA": "CNY", "PDD": "CNY", "JD": "CNY",
     "AMX": "MXN",
+    "ASML": "EUR",
     "ASX": "TWD",
+    "BABA": "CNY",
     "BCE": "CAD",
     "BIDU": "CNY",
+    "BIRK": "EUR",
+    "BMO": "CAD",
+    "BNS": "CAD",
     "BNTX": "EUR",
     "BTI": "GBP",
+    "BZ": "CNY",
+    "CAE": "CAD",
     "CCJ": "CAD",
     "CHT": "TWD",
+    "CM": "CAD",
     "CNI": "CAD",
     "CNQ": "CAD",
     "CP": "CAD",
+    "DNN": "CAD",
+    "DPRO": "CAD",
+    "EH": "CNY",
+    "ENB": "CAD",
+    "ERIC": "SEK",
+    "EVTL": "GBP",
+    "FMX": "MXN",
+    "GGB": "BRL",
     "GIB": "CAD",
+    "GOOS": "CAD",
     "GSK": "GBP",
+    "HLN": "GBP",
     "HMC": "JPY",
+    "HMY": "ZAR",
+    "HSAI": "CNY",
+    "ING": "EUR",
+    "JD": "CNY",
+    "JKS": "CNY",
+    "KT": "KRW",
     "LI": "CNY",
+    "MANU": "GBP",
+    "MTLS": "EUR",
+    "MUFG": "JPY",
     "NIO": "CNY",
+    "NOK": "EUR",
+    "NTES": "CNY",
+    "NVO": "DKK",
+    "NXE": "CAD",
     "ONON": "CHF",
     "PAGS": "BRL",
+    "PBA": "CAD",
+    "PDD": "CNY",
+    "PKX": "KRW",
     "RACE": "EUR",
+    "RDY": "INR",
+    "RY": "CAD",
+    "SAN": "EUR",
+    "SID": "BRL",
+    "SKM": "KRW",
     "SNY": "EUR",
     "SONY": "JPY",
+    "SPOT": "EUR",
     "STLA": "EUR",
     "STNE": "BRL",
+    "TAK": "JPY",
+    "TD": "CAD",
+    "TLK": "IDR",
+    "TM": "JPY",
+    "TME": "CNY",
+    "TRP": "CAD",
+    "TSM": "TWD",
     "TU": "CAD",
     "UL": "EUR",
     "UMC": "TWD",
     "VALE": "BRL",
+    "VFS": "VND",
     "VIPS": "CNY",
     "VOD": "EUR",
     "WIT": "INR",
+    "WRD": "CNY",
     "XPEV": "CNY",
 }

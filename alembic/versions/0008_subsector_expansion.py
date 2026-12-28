@@ -38,6 +38,8 @@ def upgrade() -> None:
     new_subs, new_members = [], []
     for sec in TAXONOMY:
         for order, sub in enumerate(sec["subsectors"]):
+            if sub["since"] > "0008":
+                continue                                     # belongs to a later migration
             if sub["slug"] not in sub_ids:
                 sid = uuid.uuid4()
                 sub_ids[sub["slug"]] = sid
@@ -46,9 +48,9 @@ def upgrade() -> None:
                     "group_name": sub.get("group"), "is_adjacent": bool(sub.get("adjacent")),
                     "gics_sector": sub.get("gics_sector"), "sort_order": order,
                 })
-                names = seed_symbols(sub, "latest")          # brand-new: everything
+                names = seed_symbols(sub, "0008")            # brand-new: everything as of 0008
             elif sub["since"] == "0007":
-                names = list(sub["more"])                    # existing: only the additions
+                names = list(sub["adds"]["0008"])            # existing: only the additions
             else:
                 continue
             for ticker, _n in names:
@@ -71,8 +73,8 @@ def downgrade() -> None:
         for sub in sec["subsectors"]:
             if sub["since"] == "0008":
                 conn.execute(sa.text("DELETE FROM subsectors WHERE slug = :s"), {"s": sub["slug"]})
-            else:
-                for ticker, _n in sub["more"]:
+            elif sub["since"] < "0008":
+                for ticker, _n in sub["adds"]["0008"]:
                     conn.execute(sa.text(
                         "DELETE FROM subsector_symbols WHERE symbol = :t AND added_by IS NULL AND subsector_id = "
                         "(SELECT id FROM subsectors WHERE slug = :s)"), {"t": ticker, "s": sub["slug"]})
