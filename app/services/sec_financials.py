@@ -25,7 +25,7 @@ from app.services.control import get_redis
 
 logger = get_logger(__name__)
 
-TTL = 60 * 60 * 24
+TTL = 60 * 60 * 24 * 3          # filings change quarterly; 3 days keeps EDGAR traffic low
 FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 _CIKS: dict[str, str] | None = None
 _sem = asyncio.Semaphore(2)          # EDGAR asks for <10 requests/second; stay far below
@@ -38,7 +38,8 @@ FLOW_TAGS = {
     "operating_income": ["OperatingIncomeLoss"],
     "net_income": ["NetIncomeLoss", "ProfitLoss"],
     "da": ["DepreciationDepletionAndAmortization", "DepreciationAndAmortization",
-           "DepreciationAmortizationAndAccretionNet"],
+           "DepreciationAmortizationAndAccretionNet", "DepreciationAmortizationAndOther",
+           "DepreciationAndAmortizationExcludingAmortizationOfDebtIssuanceCosts"],
     "op_cf": ["NetCashProvidedByUsedInOperatingActivities",
               "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"],
     "capex": ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"],
@@ -160,6 +161,15 @@ def _assemble(gaap: dict) -> dict[str, Any] | None:
     for name, tags in FLOW_TAGS.items():
         flow_q[name], flow_a[name] = _flows(_pick(gaap, tags))
     flow_q["eps"], flow_a["eps"] = _flows(_pick(gaap, EPS_TAGS, "USD/shares"))
+    # Many filers report depreciation and intangible amortisation as separate lines instead of one
+    # D&A total: when there is no up-to-date total, add the two.
+    latest = max(flow_q["operating_income"], default="")
+    if latest and max(flow_q["da"], default="") < latest:
+        dep_q, dep_a = _flows(_pick(gaap, ["Depreciation"]))
+        am_q, am_a = _flows(_pick(gaap, ["AmortizationOfIntangibleAssets"]))
+        if dep_q and max(dep_q) >= latest:
+            flow_q["da"] = {e: v + am_q.get(e, 0) for e, v in dep_q.items()}
+            flow_a["da"] = {e: v + am_a.get(e, 0) for e, v in dep_a.items()}
     inst = {name: _instant(_pick(gaap, tags)) for name, tags in INSTANT_TAGS.items()}
 
     def build(ends: list[str], flows: dict[str, dict[str, float]]) -> list[dict]:
@@ -266,10 +276,10 @@ async def _yahoo(symbol: str) -> dict[str, Any] | None:
     return {"quarterly": quarterly, "annual": annual, "ttm": ttm}
 
 
-async def get_financials(symbol: str) -> dict[str, Any] | None:
+async def get_financials(symbol: str, allow_yahoo: bool = True) -> dict[str, Any] | None:
     """{source, currency, quarterly[], annual[], ttm} (newest first) or None if nothing is available."""
     sym = symbol.upper()
-    key = f"fin:v1:{sym}"
+    key = f"fin:v3:{sym}"   # (a hit may be Yahoo-sourced even when the caller passed allow_yahoo=False)
     try:
         r = await get_redis()
         hit = await r.get(key)
@@ -287,7 +297,7 @@ async def get_financials(symbol: str) -> dict[str, Any] | None:
             built = await asyncio.to_thread(_assemble, gaap)
             if built:
                 out = {"source": "SEC EDGAR", "currency": "USD", **built}
-    if out is None:
+    if out is None and allow_yahoo:
         built = await _yahoo(sym)
         if built:
             out = {"source": "Yahoo Finance", "currency": None, **built}

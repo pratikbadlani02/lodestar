@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app.services.company_brief import _same_name, _tidy  # noqa: E402
 from app.services.sec_financials import _assemble, _flows  # noqa: E402
 
 
@@ -55,6 +56,14 @@ def main() -> int:
         errs.append(f"yoy {yoy}")
     if rows[0]["assets"] != 900:
         errs.append("balance sheet value not attached to the quarter")
+    # Wikipedia matching must not turn "Coca-Cola" into the bottler, and must strip pronunciation guides
+    for title, name, want in [("Nvidia", "NVIDIA", True), ("Palantir", "Palantir Technologies", True),
+                              ("Apple Inc.", "Apple", True), ("The Coca-Cola Company", "Coca-Cola", True),
+                              ("Coca-Cola HBC", "Coca-Cola", False), ("Block, Inc.", "Block", True)]:
+        if _same_name(title, name) != want:
+            errs.append(f"_same_name({title!r}, {name!r}) should be {want}")
+    if _tidy("Visa Inc. () is a corporation (, VEE-zə).") != "Visa Inc. is a corporation.":
+        errs.append("pronunciation not stripped")
     if errs:
         print("FAILED\n" + "\n".join(f" - {e}" for e in errs))
         return 1

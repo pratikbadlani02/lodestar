@@ -178,7 +178,11 @@ market cap, median P/E, fwd P/E, P/S, EV/EBITDA, growth, margins) and `{slug}?so
 Prices come from Alpaca batched daily bars (`AlpacaBroker.get_multi_bars`); market cap and valuation come
 from `fundamentals.get_profile` (Yahoo, Finnhub fallback), cached in Redis and loaded in the background —
 responses carry `fundamentals_pending` and the page polls until it reaches 0. Finnhub's fallback has no
-EBITDA, so EV/EBITDA (and anything Yahoo-only) is blank on Render until Yahoo is reachable.
+EBITDA, so when Yahoo is unreachable EV/EBITDA is built from SEC filings (`subsectors.ev_ebitda_from_sec`:
+provider EV ÷ TTM operating income + D&A; ~73% of names, median ~7% off Yahoo's figure, blank for banks and
+filers with non-standard tags). Other Yahoo-only fields stay blank on Render. The stock card's description
+falls back to FMP's profile (if `FMP_API_KEY`) then Wikipedia (`services/company_brief.py`, shown with its
+source) when Yahoo gives none.
 
 Caching: Redis entries (`sub:perf:v3:*`, `sub:metrics:v4:*`) hold a `_ts` and live 7 days; each request passes
 `max_age` (default 24h, 60s–7d) saying how old they may be, and `refresh=true` refetches prices. Expired entries

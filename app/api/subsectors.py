@@ -197,6 +197,9 @@ async def place_stocks(
             if profile.get("industry") or profile.get("sector"):
                 break
             await asyncio.sleep(1.0)
+        if not (profile.get("industry") or profile.get("sector")):
+            from app.services import fmp
+            profile = {**profile, **(await fmp.company_profile(raw))}
         verdict = classify(profile)
         dest, reason = None, ""
         if payload.auto and verdict["confidence"] == "none":

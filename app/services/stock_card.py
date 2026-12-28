@@ -10,6 +10,7 @@ import asyncio
 from typing import Any
 
 from app.core.logging import get_logger
+from app.services import company_brief
 from app.services import fundamentals as fund
 from app.services import subsectors as svc
 
@@ -72,9 +73,20 @@ async def get_card(symbol: str) -> dict[str, Any]:
         fund.get_profile(sym, full=True), fund.get_analyst_data(sym), svc.get_performance([sym], max_age=300),
         return_exceptions=True,
     )
-    profile = profile if isinstance(profile, dict) else {}
+    profile = dict(profile) if isinstance(profile, dict) else {}
     analyst = analyst if isinstance(analyst, dict) else {}
     p = (perf[0].get(sym) if isinstance(perf, tuple) else None) or {}
+
+    # No description (Yahoo blocked, Finnhub has none) or no industry: borrow from FMP / Wikipedia.
+    brief_src = None
+    if not profile.get("longBusinessSummary") or not (profile.get("sector") or profile.get("industry")):
+        extra = await company_brief.get_brief(sym, profile.get("shortName") or profile.get("longName"))
+        for k in ("longBusinessSummary", "companyOfficers", "fullTimeEmployees", "city", "state", "country",
+                  "website", "sector", "industry"):
+            if not profile.get(k) and extra.get(k):
+                profile[k] = extra[k]
+                if k == "longBusinessSummary":
+                    brief_src = {"source": extra.get("_source"), "url": extra.get("_url")}
 
     metrics = svc._reduce_profile(sym, profile)      # same currency guards as the tables
     price = p.get("price") or profile.get("regularMarketPrice")
@@ -94,6 +106,8 @@ async def get_card(symbol: str) -> dict[str, Any]:
             "exchange": profile.get("exchange"),
             "employees": profile.get("fullTimeEmployees"),
             "website": profile.get("website"),
+            "source": (brief_src or {}).get("source"),
+            "source_url": (brief_src or {}).get("url"),
         },
         "stats": {
             "open": svc._num(profile.get("regularMarketOpen")),

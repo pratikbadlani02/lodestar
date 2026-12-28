@@ -22,6 +22,7 @@ from typing import Any
 
 from app.core.logging import get_logger
 from app.services import fundamentals as fund
+from app.services import sec_financials
 from app.services.broker import AlpacaError, get_broker
 from app.services.control import get_redis
 from app.services.subsector_taxonomy import NON_USD_REPORTERS, SYMBOL_NAMES
@@ -217,6 +218,25 @@ def _reduce_profile(sym: str, p: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def ev_ebitda_from_sec(sym: str, profile: dict[str, Any]) -> float | None:
+    """EV/EBITDA when the quote source has no EBITDA (Finnhub on Render).
+
+    EBITDA = trailing-twelve-month operating income + depreciation & amortisation from SEC filings;
+    EV = the provider's own enterprise value. Without a provider EV the multiple stays blank — an EV
+    rebuilt from the tagged long-term debt alone ignores leases and short-term debt and was off by
+    2x for some leveraged companies. Banks and firms whose filings don't tag operating income or D&A
+    in a standard way come back None as well.
+    """
+    ev = _num(profile.get("enterpriseValue"))
+    if not ev or ev <= 0:
+        return None
+    fin = await sec_financials.get_financials(sym, allow_yahoo=False)
+    if not fin or fin.get("source") != "SEC EDGAR":
+        return None
+    ebitda = _num((fin.get("ttm") or {}).get("ebitda"))
+    return ev / ebitda if ebitda and ebitda > 0 else None
+
+
 _inflight: dict[str, asyncio.Task] = {}
 _fetch_sem = asyncio.Semaphore(6)
 
@@ -230,6 +250,11 @@ async def _load_metrics(sym: str) -> dict[str, Any] | None:
             logger.warning("subsector_metrics_failed", symbol=sym, error=str(e))
             return None
     metrics = {**_reduce_profile(sym, profile), "_ts": time.time()}
+    if metrics["ev_ebitda"] is None and metrics["reporting_currency"] is None and metrics["market_cap"]:
+        try:
+            metrics["ev_ebitda"] = await ev_ebitda_from_sec(sym, profile)
+        except Exception as e:  # noqa: BLE001 — a missing multiple must never lose the rest of the row
+            logger.warning("subsector_ev_ebitda_failed", symbol=sym, error=str(e))
     has_data = metrics["market_cap"] is not None or metrics["pe"] is not None
     try:
         r = await get_redis()

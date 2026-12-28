@@ -859,7 +859,7 @@ export default function Subsectors() {
           <div className="text-2xs text-ink-4">
             Prices: Alpaca daily bars{summary.as_of ? ` as of ${summary.as_of}` : ''} · benchmark SPY
             {summary.benchmark?.performance?.[win] != null && ` (${win.toUpperCase()} ${fmtSignedPct(summary.benchmark.performance[win])})`}
-            {' '}· fundamentals: Yahoo Finance, Finnhub fallback · medians skip missing and negative multiples.
+            {' '}· fundamentals: Yahoo Finance, Finnhub fallback · EV/EBITDA falls back to SEC filings (TTM operating income + D&A; approximate, blank for banks and filers without standard tags) · medians skip missing and negative multiples.
           </div>
         </div>
       )}

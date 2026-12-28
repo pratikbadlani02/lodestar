@@ -138,6 +138,11 @@ function Brief({ card, compact }) {
       {card.summary
         ? <p className="text-xs text-ink-3 leading-relaxed" style={clamp}>{card.summary}</p>
         : <p className="text-xs text-ink-4">No company description is available from the current data source.</p>}
+      {card.summary && b.source && (
+        <div className="text-2xs text-ink-5 -mt-2">
+          Description: {b.source_url ? <a href={b.source_url} target="_blank" rel="noreferrer" className="hover:underline">{b.source}</a> : b.source}
+        </div>
+      )}
       {facts.length > 0 && (
         <div className="grid grid-cols-2 gap-x-4 gap-y-1">
           {facts.map(([k, v]) => (
