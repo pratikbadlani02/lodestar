@@ -115,91 +115,189 @@ function Tile({ s, win, active, onClick }) {
 // ── Valuation vs growth bubble chart ────────────────────────────
 const CHART_X = ['fwd_pe', 'pe', 'ps', 'ev_ebitda']
 const CHART_Y = ['rev_growth', 'eps_growth', 'op_margin', 'gross_margin']
+const LOG_TICKS = [1, 2, 3, 5, 8, 10, 15, 20, 30, 50, 80, 100, 150, 200, 300, 500]
 
 function ValueGrowthChart({ rows, selected, onSelect }) {
   const [xk, setXk] = useState('fwd_pe')
   const [yk, setYk] = useState('rev_growth')
-  const W = 860, H = 340, L = 54, R = 24, T = 16, B = 40
+  const [logX, setLogX] = useState(true)
+  const [show, setShow] = useState('all')            // all | core | themes
+  const [hover, setHover] = useState(null)
+  const W = 900, H = 440, L = 58, R = 26, T = 18, B = 46
 
   const pts = useMemo(() => rows
-    .filter((r) => r.median[xk] != null && r.median[yk] != null)
-    .map((r) => ({ slug: r.slug, name: r.name, x: r.median[xk], y: r.median[yk] * 100, cap: r.market_cap.total || 0, thematic: r.thematic })),
-  [rows, xk, yk])
+    .filter((r) => r.median[xk] != null && r.median[xk] > 0 && r.median[yk] != null)
+    .filter((r) => show === 'all' || (show === 'themes') === !!r.thematic)
+    .map((r) => ({ slug: r.slug, name: r.name, x: r.median[xk], y: r.median[yk] * 100, cap: r.market_cap.total || 0, thematic: !!r.thematic })),
+  [rows, xk, yk, show])
 
-  // A few thematic subsectors have extreme multiples; clamp the axis so the rest stay readable.
-  const sortedX = pts.map((p) => p.x).sort((a, b) => a - b)
-  const q = (f) => sortedX[Math.floor(f * (sortedX.length - 1))] ?? 1
-  const xCap = Math.max(q(0.8) * 1.4, q(0.5) * 2, 10)
-  const maxX = Math.min(Math.max(1, ...sortedX), xCap) * 1.1
-  const clipped = pts.filter((p) => p.x > maxX)
-  const minY = Math.min(0, ...pts.map((p) => p.y))
-  const maxY = Math.max(1, ...pts.map((p) => p.y)) * 1.1
-  const maxCap = Math.max(1, ...pts.map((p) => p.cap))
-  const sx = (v) => L + (Math.min(v, maxX) / maxX) * (W - L - R)
-  const sy = (v) => T + (1 - (v - minY) / (maxY - minY)) * (H - T - B)
-  const labelled = new Set([...pts].sort((a, b) => b.cap - a.cap).slice(0, 8).map((p) => p.slug))
-  const xTicks = Array.from({ length: 5 }, (_, i) => (maxX / 4) * i)
-  const yTicks = Array.from({ length: 5 }, (_, i) => minY + ((maxY - minY) / 4) * i)
+  const geo = useMemo(() => {
+    if (pts.length < 2) return null
+    const xs = pts.map((p) => p.x).sort((a, b) => a - b)
+    const ys = pts.map((p) => p.y).sort((a, b) => a - b)
+    const med = (a) => a[Math.floor((a.length - 1) / 2)]
+    // Extreme multiples (loss-makers, tiny caps) would squash everything: clamp the axis and flag them.
+    const xCap = Math.max(xs[Math.floor(0.85 * (xs.length - 1))] * 1.5, med(xs) * 2.2, 8)
+    const xHi = Math.min(xs[xs.length - 1], xCap) * 1.12
+    const xLo = logX ? Math.max(Math.min(xs[0], xHi / 4) * 0.8, 0.5) : 0
+    const yLo = Math.min(0, ys[0]) * 1.08
+    const yHi = Math.max(1, ys[ys.length - 1]) * 1.1
+    const fx = (v) => {
+      const c = Math.min(Math.max(v, xLo || 0.0001), xHi)
+      return L + (logX ? (Math.log(c) - Math.log(xLo)) / (Math.log(xHi) - Math.log(xLo)) : c / xHi) * (W - L - R)
+    }
+    const fy = (v) => T + (1 - (v - yLo) / (yHi - yLo)) * (H - T - B)
+    const maxCap = Math.max(1, ...pts.map((p) => p.cap))
+    const items = pts.map((p) => ({ ...p, cx: fx(p.x), cy: fy(p.y), r: 4 + 13 * Math.sqrt(p.cap / maxCap), clipped: p.x > xHi }))
+
+    // Greedy label placement: biggest first, try 8 spots around the bubble, skip if it would
+    // touch another label or bubble. Skipped labels appear on hover instead.
+    const boxes = items.map((p) => ({ x: p.cx - p.r, y: p.cy - p.r, w: p.r * 2, h: p.r * 2 }))
+    const placed = []
+    const hit = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+    const labels = {}
+    const order = [...items].sort((a, b) => (b.slug === selected) - (a.slug === selected) || b.cap - a.cap)
+    for (const p of order) {
+      const text = (p.name.length > 24 ? `${p.name.slice(0, 23)}…` : p.name) + (p.clipped ? ` (${p.x.toFixed(0)}x ▸)` : '')
+      const w = text.length * 5.6 + 4, h = 13, g = p.r + 4
+      const spots = [
+        { x: p.cx + g, y: p.cy - h / 2, a: 'start' }, { x: p.cx - g - w, y: p.cy - h / 2, a: 'end' },
+        { x: p.cx - w / 2, y: p.cy - g - h, a: 'middle' }, { x: p.cx - w / 2, y: p.cy + g, a: 'middle' },
+        { x: p.cx + g * 0.7, y: p.cy - g - h * 0.6, a: 'start' }, { x: p.cx + g * 0.7, y: p.cy + g * 0.7, a: 'start' },
+        { x: p.cx - g * 0.7 - w, y: p.cy - g - h * 0.6, a: 'end' }, { x: p.cx - g * 0.7 - w, y: p.cy + g * 0.7, a: 'end' },
+      ]
+      for (const s of spots) {
+        const box = { x: s.x, y: s.y, w, h }
+        if (box.x < 2 || box.x + w > W - 2 || box.y < T - 6 || box.y + h > H - B + 4) continue
+        if (placed.some((q) => hit(box, q))) continue
+        if (boxes.some((q, i) => items[i] !== p && hit(box, q))) continue
+        placed.push(box)
+        labels[p.slug] = { text, x: s.a === 'start' ? s.x : s.a === 'end' ? s.x + w : s.x + w / 2, y: s.y + 10, anchor: s.a }
+        break
+      }
+    }
+
+    // Axis ticks
+    const xTicks = logX
+      ? LOG_TICKS.filter((t) => t >= xLo * 1.02 && t <= xHi)
+      : Array.from({ length: 6 }, (_, i) => (xHi / 5) * i)
+    const yTicks = Array.from({ length: 5 }, (_, i) => yLo + ((yHi - yLo) / 4) * i)
+    return { items, labels, xTicks, yTicks, fx, fy, xMed: med(xs), yMed: med(ys), clipped: items.filter((p) => p.clipped), hidden: items.length - Object.keys(labels).length }
+  }, [pts, logX, selected])
+
+  const focus = geo?.items.find((p) => p.slug === (hover || selected))
+  const xLabel = METRIC_BY_KEY[xk].label, yLabel = METRIC_BY_KEY[yk].label
 
   return (
     <Card className="overflow-hidden">
       <SectionHeader icon={Boxes} title="Valuation vs growth"
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            <Select value={show} onChange={(e) => setShow(e.target.value)} className="!py-1 !text-xs">
+              <option value="all">All subsectors</option>
+              <option value="core">Core only</option>
+              <option value="themes">Emerging themes only</option>
+            </Select>
             <Select value={yk} onChange={(e) => setYk(e.target.value)} className="!py-1 !text-xs">
               {CHART_Y.map((k) => <option key={k} value={k}>↑ {METRIC_BY_KEY[k].label}</option>)}
             </Select>
             <Select value={xk} onChange={(e) => setXk(e.target.value)} className="!py-1 !text-xs">
               {CHART_X.map((k) => <option key={k} value={k}>→ {METRIC_BY_KEY[k].label}</option>)}
             </Select>
+            <label className="flex items-center gap-1 text-xs text-ink-3 cursor-pointer select-none">
+              <input type="checkbox" checked={logX} onChange={(e) => setLogX(e.target.checked)} /> Log x
+            </label>
           </div>
         } />
-      {pts.length < 2 ? (
+      {!geo ? (
         <div className="p-6 text-xs text-ink-4">Not enough data yet — fundamentals are still loading.</div>
       ) : (
         <div className="p-2">
+          <div className="px-3 pb-1 min-h-[20px] text-xs text-ink-3">
+            {focus ? (
+              <>
+                <span className="font-semibold text-ink-1">{focus.name}</span>
+                {' · '}{xLabel} <span className="font-mono text-ink-1">{focus.x.toFixed(1)}x</span>
+                {' · '}{yLabel} <span className="font-mono text-ink-1">{focus.y.toFixed(1)}%</span>
+                {' · '}total cap <span className="font-mono text-ink-1">{fmtBig(focus.cap)}</span>
+              </>
+            ) : 'Hover a bubble for details · click to select it below'}
+          </div>
           <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img"
-            aria-label="Median valuation against median growth per subsector">
-            {yTicks.map((t) => (
+            aria-label="Median valuation against median growth per subsector"
+            onMouseLeave={() => setHover(null)}>
+            {/* "Cheaper and growing faster" corner */}
+            <rect x={L} y={T} width={Math.max(0, geo.fx(geo.xMed) - L)} height={Math.max(0, geo.fy(geo.yMed) - T)}
+              fill="rgb(var(--c-up) / 0.05)" />
+            <text x={L + 8} y={T + 14} fontSize="10" fill="rgb(var(--c-up) / 0.8)">cheaper &amp; faster-growing</text>
+            {geo.yTicks.map((t) => (
               <g key={`y${t}`}>
-                <line x1={L} x2={W - R} y1={sy(t)} y2={sy(t)} stroke="rgb(var(--c-overlay) / 0.06)" />
-                <text x={L - 8} y={sy(t) + 3} textAnchor="end" fontSize="10" fill="rgb(var(--c-ink-4))">{t.toFixed(0)}%</text>
+                <line x1={L} x2={W - R} y1={geo.fy(t)} y2={geo.fy(t)} stroke="rgb(var(--c-overlay) / 0.07)" />
+                <text x={L - 8} y={geo.fy(t) + 3} textAnchor="end" fontSize="10" fill="rgb(var(--c-ink-4))">{t.toFixed(0)}%</text>
               </g>
             ))}
-            {xTicks.map((t) => (
-              <text key={`x${t}`} x={sx(t)} y={H - B + 16} textAnchor="middle" fontSize="10" fill="rgb(var(--c-ink-4))">{t.toFixed(0)}x</text>
+            {geo.xTicks.map((t) => (
+              <g key={`x${t}`}>
+                <line y1={T} y2={H - B} x1={geo.fx(t)} x2={geo.fx(t)} stroke="rgb(var(--c-overlay) / 0.05)" />
+                <text x={geo.fx(t)} y={H - B + 16} textAnchor="middle" fontSize="10" fill="rgb(var(--c-ink-4))">{t.toFixed(0)}x</text>
+              </g>
             ))}
-            <text x={(L + W - R) / 2} y={H - 6} textAnchor="middle" fontSize="10" fill="rgb(var(--c-ink-3))">
-              median {METRIC_BY_KEY[xk].label}  (cheaper ←)
+            {/* medians of what is shown */}
+            <line x1={geo.fx(geo.xMed)} x2={geo.fx(geo.xMed)} y1={T} y2={H - B} stroke="rgb(var(--c-ink-4) / 0.6)" strokeDasharray="4 4" />
+            <line x1={L} x2={W - R} y1={geo.fy(geo.yMed)} y2={geo.fy(geo.yMed)} stroke="rgb(var(--c-ink-4) / 0.6)" strokeDasharray="4 4" />
+            <text x={(L + W - R) / 2} y={H - 8} textAnchor="middle" fontSize="10" fill="rgb(var(--c-ink-3))">
+              median {xLabel}{logX ? ' (log scale)' : ''}  ·  cheaper ←
             </text>
-            <text transform={`translate(12 ${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle" fontSize="10" fill="rgb(var(--c-ink-3))">
-              median {METRIC_BY_KEY[yk].label}
+            <text transform={`translate(13 ${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle" fontSize="10" fill="rgb(var(--c-ink-3))">
+              median {yLabel}
             </text>
-            {[...pts].sort((a, b) => b.cap - a.cap).map((p) => {
-              const r = 6 + 22 * Math.sqrt(p.cap / maxCap)
+
+            {[...geo.items].sort((a, b) => b.cap - a.cap).map((p) => {
               const on = p.slug === selected
-              const hue = p.thematic ? '--c-accent2' : '--c-accent'
+              const hot = p.slug === hover
+              const dim = hover && !hot
+              const hue = p.thematic ? '--c-warn' : '--c-accent'
               return (
-                <g key={p.slug} onClick={() => onSelect(p.slug)} className="cursor-pointer">
-                  <title>{`${p.name}\n${METRIC_BY_KEY[xk].label}: ${p.x.toFixed(1)}x\n${METRIC_BY_KEY[yk].label}: ${p.y.toFixed(1)}%\nTotal cap: ${fmtBig(p.cap)}`}</title>
-                  <circle cx={sx(p.x)} cy={sy(p.y)} r={r}
-                    fill={`rgb(var(${hue}) / ${on ? 0.55 : 0.28})`}
-                    stroke={`rgb(var(${hue}))`} strokeWidth={on ? 2 : 1} />
-                  {(on || labelled.has(p.slug) || p.x > maxX) && (
-                    <text x={Math.min(sx(p.x) + r + 3, W - 8)} y={sy(p.y) + 3} fontSize="10"
-                      textAnchor={sx(p.x) + r + 120 > W ? 'end' : 'start'}
-                      dx={sx(p.x) + r + 120 > W ? -(r + 6) : 0}
-                      fill={on ? 'rgb(var(--c-ink-1))' : 'rgb(var(--c-ink-3))'}>
-                      {p.name.length > 22 ? `${p.name.slice(0, 21)}…` : p.name}{p.x > maxX ? ` (${p.x.toFixed(0)}x →)` : ''}
-                    </text>
-                  )}
+                <g key={p.slug} onClick={() => onSelect(p.slug)} onMouseEnter={() => setHover(p.slug)}
+                  className="cursor-pointer" opacity={dim ? 0.25 : 1}>
+                  <circle cx={p.cx} cy={p.cy} r={p.r}
+                    fill={`rgb(var(${hue}) / ${on || hot ? 0.6 : 0.3})`}
+                    stroke={`rgb(var(${hue}))`} strokeWidth={on || hot ? 2 : 1} />
                 </g>
               )
             })}
+            {geo.items.filter((p) => geo.labels[p.slug] && !hover).map((p) => {
+              const l = geo.labels[p.slug]
+              return (
+                <text key={p.slug} x={l.x} y={l.y} textAnchor={l.anchor} fontSize="10.5" pointerEvents="none"
+                  fill={p.slug === selected || p.slug === hover ? 'rgb(var(--c-ink-1))' : 'rgb(var(--c-ink-3))'}
+                  fontWeight={p.slug === selected ? 600 : 400}>{l.text}</text>
+              )
+            })}
+            {/* hovered bubble always gets a label, with a backing pill so it stays legible */}
+            {focus && hover && (() => {
+              const t = focus.name; const w = t.length * 5.9 + 10
+              const x = Math.min(Math.max(focus.cx + focus.r + 6, 4), W - w - 4)
+              const y = Math.max(focus.cy - 9, 2)
+              return (
+                <g pointerEvents="none">
+                  <rect x={x} y={y} width={w} height={18} rx={4} fill="rgb(var(--c-surf-3))" stroke="rgb(var(--c-ink-5))" />
+                  <text x={x + 5} y={y + 12.5} fontSize="10.5" fill="rgb(var(--c-ink-1))">{t}</text>
+                </g>
+              )
+            })()}
           </svg>
-          <div className="px-3 pb-2 text-2xs text-ink-4">
-            Bubble size = total market cap · second colour = emerging-tech themes · top-left is growth at a lower multiple · hover any bubble for its name and figures.
-            {clipped.length > 0 && <> Beyond the axis: {clipped.map((p) => `${p.name} ${p.x.toFixed(0)}x`).join(', ')}.</>}
+          <div className="px-3 pb-2 text-2xs text-ink-4 space-y-0.5">
+            <div>
+              Bubble size = total market cap · <span className="text-accent">blue</span> = core subsectors, <span className="text-warn">amber</span> = emerging-tech themes ·
+              dashed lines = medians of what is shown · green corner = cheaper than median and growing faster.
+            </div>
+            {(geo.hidden > 0 || geo.clipped.length > 0) && (
+              <div>
+                {geo.hidden > 0 && <>{geo.hidden} label{geo.hidden === 1 ? '' : 's'} hidden to avoid overlap — hover a bubble to see it. </>}
+                {geo.clipped.length > 0 && <>Beyond the axis (drawn at the edge): {geo.clipped.map((p) => `${p.name} ${p.x.toFixed(0)}x`).join(', ')}.</>}
+              </div>
+            )}
           </div>
         </div>
       )}
