@@ -51,20 +51,21 @@ def upgrade() -> None:
     op.create_index("ix_subsector_symbols_subsector_id", "subsector_symbols", ["subsector_id"])
 
     # ── Seed defaults ────────────────────────────────────────────
-    from app.services.subsector_taxonomy import TAXONOMY
+    from app.services.subsector_taxonomy import TAXONOMY, seed_symbols
 
     sector_rows, sub_rows, member_rows = [], [], []
     for si, sec in enumerate(TAXONOMY):
         sec_id = uuid.uuid4()
         sector_rows.append({"id": sec_id, "slug": sec["slug"], "name": sec["name"], "sort_order": si})
-        for ji, sub in enumerate(sec["subsectors"]):
+        # Only what this migration originally seeded; 0008 adds the rest.
+        for ji, sub in enumerate(s_ for s_ in sec["subsectors"] if s_["since"] == "0007"):
             sub_id = uuid.uuid4()
             sub_rows.append({
                 "id": sub_id, "sector_id": sec_id, "slug": sub["slug"], "name": sub["name"],
                 "group_name": sub.get("group"), "is_adjacent": bool(sub.get("adjacent")),
                 "gics_sector": sub.get("gics_sector"), "sort_order": ji,
             })
-            for ticker, _name in sub["symbols"]:
+            for ticker, _name in seed_symbols(sub, "0007"):
                 member_rows.append({"id": uuid.uuid4(), "subsector_id": sub_id, "symbol": ticker})
     op.bulk_insert(sectors, sector_rows)
     op.bulk_insert(subsectors, sub_rows)

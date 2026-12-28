@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { Boxes, RefreshCw, Plus, RotateCcw, Star, X, Loader2 } from 'lucide-react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Boxes, RefreshCw, Plus, RotateCcw, Star, X, Loader2, Download, Link2 } from 'lucide-react'
 import { api } from '../lib/api'
 import { toast } from '../lib/toast'
 import {
   PageShell, PageHeader, Card, SectionHeader, Button, IconButton, Input, Select,
-  Pill, TabStrip, DataTable, DataCell, Alert, SkeletonRows,
+  Pill, TabStrip, DataTable, DataCell, Alert, SkeletonRows, Sparkline,
 } from '../components/ui/primitives'
 import EmptyState from '../components/ui/EmptyState'
 import { useSymbolContextMenu } from '../components/ui/ContextMenu'
@@ -16,8 +16,7 @@ const PERIODS = [
   ['1d', '1D'], ['1w', '1W'], ['1m', '1M'], ['3m', '3M'], ['ytd', 'YTD'],
 ]
 
-// Valuation / growth columns for the cross-subsector comparison.
-// better: which direction is "good" for the best/worst tint (null = no tint).
+// Valuation / growth columns (better: which direction is "good" for the best/worst tint).
 const METRICS = [
   { key: 'pe',           label: 'P/E',        kind: 'x',   better: 'low'  },
   { key: 'fwd_pe',       label: 'Fwd P/E',    kind: 'x',   better: 'low'  },
@@ -28,18 +27,43 @@ const METRICS = [
   { key: 'gross_margin', label: 'Gross mgn',  kind: 'pct', better: 'high' },
   { key: 'op_margin',    label: 'Op mgn',     kind: 'pct', better: 'high' },
 ]
+const METRIC_BY_KEY = Object.fromEntries(METRICS.map((m) => [m.key, m]))
+
+const BREADTH = [
+  { key: 'up_1d',     label: 'Up today' },
+  { key: 'up_1m',     label: 'Up 1M' },
+  { key: 'above_50',  label: '> 50d avg' },
+  { key: 'above_200', label: '> 200d avg' },
+  { key: 'near_high', label: 'Near 52w high' },
+]
 
 const fmtX = (v) => (v == null ? '—' : `${Number(v).toFixed(1)}x`)
 const fmtFrac = (v) => (v == null ? '—' : `${(Number(v) * 100).toFixed(1)}%`)
 const fmtMetric = (m, v) => (m.kind === 'x' ? fmtX(v) : fmtFrac(v))
+const fmtShare = (v) => (v == null ? '—' : `${Math.round(v)}%`)
+const fmtPts = (v, d = 1) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(d)} pts`)
 
 function Chg({ v, d = 2 }) {
   return <DataCell value={v} signed percent decimals={d} />
 }
 
+function downloadCsv(filename, headers, rows) {
+  const esc = (v) => {
+    if (v == null) return ''
+    const t = String(v)
+    return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t
+  }
+  const text = [headers, ...rows].map((r) => r.map(esc).join(',')).join('\n')
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv' }))
+  const a = document.createElement('a')
+  a.href = url; a.download = filename; a.click()
+  URL.revokeObjectURL(url)
+}
+
 // ── Performance tile ────────────────────────────────────────────
-function Tile({ s, active, onClick }) {
+function Tile({ s, win, active, onClick }) {
   const d1 = s.performance['1d']
+  const rel = s.relative?.[win]
   const tint = d1 == null ? '' : d1 >= 0 ? 'border-up/30' : 'border-down/30'
   return (
     <button
@@ -51,9 +75,8 @@ function Tile({ s, active, onClick }) {
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="text-sm font-semibold text-ink-1 leading-snug">{s.name}</div>
-          {s.adjacent && (
-            <div className="text-2xs text-ink-4 mt-0.5">GICS: {s.gics_sector}</div>
-          )}
+          {s.adjacent && <div className="text-2xs text-ink-4 mt-0.5">GICS: {s.gics_sector}</div>}
+          {s.thematic && <div className="text-2xs text-accent mt-0.5">Thematic</div>}
         </div>
         <div className={`text-lg font-mono tabular font-semibold shrink-0 ${signClass(d1)}`}>
           {fmtSignedPct(d1)}
@@ -69,19 +92,126 @@ function Tile({ s, active, onClick }) {
           </div>
         ))}
       </div>
-      <div className="flex items-center justify-between mt-3 text-2xs text-ink-4">
-        <span>{s.names} names</span>
+      <div className="flex items-end justify-between gap-2 mt-3">
+        <div className="min-w-0">
+          <div className="text-2xs text-ink-4">vs SPY · {win.toUpperCase()}</div>
+          <div className={`text-xs font-mono tabular font-semibold ${signClass(rel)}`}>{fmtPts(rel)}</div>
+        </div>
+        <span title="Equal-weight index, last ~6 months">
+          <Sparkline values={s.spark} width={96} height={26} />
+        </span>
+      </div>
+      <div className="flex items-center justify-between mt-2.5 text-2xs text-ink-4">
+        <span>
+          {s.names} names
+          {s.breadth?.above_200 != null && <> · {fmtShare(s.breadth.above_200)} &gt; 200d</>}
+        </span>
         <span className="font-mono tabular">{fmtBig(s.market_cap.total)}</span>
       </div>
     </button>
   )
 }
 
-// ── Valuation / growth comparison ───────────────────────────────
-function Comparison({ rows, selected, onSelect }) {
+// ── Valuation vs growth bubble chart ────────────────────────────
+const CHART_X = ['fwd_pe', 'pe', 'ps', 'ev_ebitda']
+const CHART_Y = ['rev_growth', 'eps_growth', 'op_margin', 'gross_margin']
+
+function ValueGrowthChart({ rows, selected, onSelect }) {
+  const [xk, setXk] = useState('fwd_pe')
+  const [yk, setYk] = useState('rev_growth')
+  const W = 860, H = 340, L = 54, R = 24, T = 16, B = 40
+
+  const pts = useMemo(() => rows
+    .filter((r) => r.median[xk] != null && r.median[yk] != null)
+    .map((r) => ({ slug: r.slug, name: r.name, x: r.median[xk], y: r.median[yk] * 100, cap: r.market_cap.total || 0, thematic: r.thematic })),
+  [rows, xk, yk])
+
+  // A few thematic subsectors have extreme multiples; clamp the axis so the rest stay readable.
+  const sortedX = pts.map((p) => p.x).sort((a, b) => a - b)
+  const q = (f) => sortedX[Math.floor(f * (sortedX.length - 1))] ?? 1
+  const xCap = Math.max(q(0.8) * 1.4, q(0.5) * 2, 10)
+  const maxX = Math.min(Math.max(1, ...sortedX), xCap) * 1.1
+  const clipped = pts.filter((p) => p.x > maxX)
+  const minY = Math.min(0, ...pts.map((p) => p.y))
+  const maxY = Math.max(1, ...pts.map((p) => p.y)) * 1.1
+  const maxCap = Math.max(1, ...pts.map((p) => p.cap))
+  const sx = (v) => L + (Math.min(v, maxX) / maxX) * (W - L - R)
+  const sy = (v) => T + (1 - (v - minY) / (maxY - minY)) * (H - T - B)
+  const labelled = new Set([...pts].sort((a, b) => b.cap - a.cap).slice(0, 8).map((p) => p.slug))
+  const xTicks = Array.from({ length: 5 }, (_, i) => (maxX / 4) * i)
+  const yTicks = Array.from({ length: 5 }, (_, i) => minY + ((maxY - minY) / 4) * i)
+
+  return (
+    <Card className="overflow-hidden">
+      <SectionHeader icon={Boxes} title="Valuation vs growth"
+        action={
+          <div className="flex items-center gap-2">
+            <Select value={yk} onChange={(e) => setYk(e.target.value)} className="!py-1 !text-xs">
+              {CHART_Y.map((k) => <option key={k} value={k}>↑ {METRIC_BY_KEY[k].label}</option>)}
+            </Select>
+            <Select value={xk} onChange={(e) => setXk(e.target.value)} className="!py-1 !text-xs">
+              {CHART_X.map((k) => <option key={k} value={k}>→ {METRIC_BY_KEY[k].label}</option>)}
+            </Select>
+          </div>
+        } />
+      {pts.length < 2 ? (
+        <div className="p-6 text-xs text-ink-4">Not enough data yet — fundamentals are still loading.</div>
+      ) : (
+        <div className="p-2">
+          <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img"
+            aria-label="Median valuation against median growth per subsector">
+            {yTicks.map((t) => (
+              <g key={`y${t}`}>
+                <line x1={L} x2={W - R} y1={sy(t)} y2={sy(t)} stroke="rgb(var(--c-overlay) / 0.06)" />
+                <text x={L - 8} y={sy(t) + 3} textAnchor="end" fontSize="10" fill="rgb(var(--c-ink-4))">{t.toFixed(0)}%</text>
+              </g>
+            ))}
+            {xTicks.map((t) => (
+              <text key={`x${t}`} x={sx(t)} y={H - B + 16} textAnchor="middle" fontSize="10" fill="rgb(var(--c-ink-4))">{t.toFixed(0)}x</text>
+            ))}
+            <text x={(L + W - R) / 2} y={H - 6} textAnchor="middle" fontSize="10" fill="rgb(var(--c-ink-3))">
+              median {METRIC_BY_KEY[xk].label}  (cheaper ←)
+            </text>
+            <text transform={`translate(12 ${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle" fontSize="10" fill="rgb(var(--c-ink-3))">
+              median {METRIC_BY_KEY[yk].label}
+            </text>
+            {[...pts].sort((a, b) => b.cap - a.cap).map((p) => {
+              const r = 6 + 22 * Math.sqrt(p.cap / maxCap)
+              const on = p.slug === selected
+              const hue = p.thematic ? '--c-accent2' : '--c-accent'
+              return (
+                <g key={p.slug} onClick={() => onSelect(p.slug)} className="cursor-pointer">
+                  <title>{`${p.name}\n${METRIC_BY_KEY[xk].label}: ${p.x.toFixed(1)}x\n${METRIC_BY_KEY[yk].label}: ${p.y.toFixed(1)}%\nTotal cap: ${fmtBig(p.cap)}`}</title>
+                  <circle cx={sx(p.x)} cy={sy(p.y)} r={r}
+                    fill={`rgb(var(${hue}) / ${on ? 0.55 : 0.28})`}
+                    stroke={`rgb(var(${hue}))`} strokeWidth={on ? 2 : 1} />
+                  {(on || labelled.has(p.slug) || p.x > maxX) && (
+                    <text x={Math.min(sx(p.x) + r + 3, W - 8)} y={sy(p.y) + 3} fontSize="10"
+                      textAnchor={sx(p.x) + r + 120 > W ? 'end' : 'start'}
+                      dx={sx(p.x) + r + 120 > W ? -(r + 6) : 0}
+                      fill={on ? 'rgb(var(--c-ink-1))' : 'rgb(var(--c-ink-3))'}>
+                      {p.name.length > 22 ? `${p.name.slice(0, 21)}…` : p.name}{p.x > maxX ? ` (${p.x.toFixed(0)}x →)` : ''}
+                    </text>
+                  )}
+                </g>
+              )
+            })}
+          </svg>
+          <div className="px-3 pb-2 text-2xs text-ink-4">
+            Bubble size = total market cap · second colour = emerging-tech themes · top-left is growth at a lower multiple · hover any bubble for its name and figures.
+            {clipped.length > 0 && <> Beyond the axis: {clipped.map((p) => `${p.name} ${p.x.toFixed(0)}x`).join(', ')}.</>}
+          </div>
+        </div>
+      )}
+    </Card>
+  )
+}
+
+// ── Comparison table (valuation & growth | breadth & trend) ─────
+function Comparison({ rows, selected, onSelect, win }) {
+  const [view, setView] = useState('valuation')
   const [sort, setSort] = useState({ key: 'name', dir: 'asc' })
 
-  // Best / worst value per metric column, for the cell tint.
   const extremes = useMemo(() => {
     const out = {}
     for (const m of METRICS) {
@@ -106,6 +236,9 @@ function Comparison({ rows, selected, onSelect }) {
     if (key === 'names') return r.names
     if (key === 'cap_total') return r.market_cap.total
     if (key === 'cap_median') return r.market_cap.median
+    if (key === 'rel') return r.relative?.[win]
+    if (key.startsWith('perf_')) return r.performance[key.slice(5)]
+    if (key.startsWith('br_')) return r.breadth?.[key.slice(3)]
     return r.median[key]
   }
   const sorted = useMemo(() => {
@@ -117,32 +250,74 @@ function Comparison({ rows, selected, onSelect }) {
       return sort.dir === 'asc' ? c : -c
     })
     return [...have, ...lack]
-  }, [rows, sort])
+  }, [rows, sort, win])
 
   const cover = (r, key) => `${r.coverage[key]}/${r.names} names reporting`
+  const nameCol = {
+    key: 'name', label: 'Subsector', sortable: true,
+    render: (r) => <span className={selected === r.slug ? 'text-accent font-semibold' : 'text-ink-1'}>{r.name}</span>,
+  }
 
-  const columns = [
-    { key: 'name', label: 'Subsector', sortable: true,
-      render: (r) => <span className={selected === r.slug ? 'text-accent font-semibold' : 'text-ink-1'}>{r.name}</span> },
+  const valuationCols = [
+    nameCol,
     { key: 'names', label: 'Names', align: 'right', mono: true, sortable: true, render: (r) => r.names },
-    { key: 'cap_total', label: 'Total cap', align: 'right', mono: true, sortable: true,
-      render: (r) => fmtBig(r.market_cap.total) },
-    { key: 'cap_median', label: 'Median cap', align: 'right', mono: true, sortable: true,
-      render: (r) => fmtBig(r.market_cap.median) },
+    { key: 'cap_total', label: 'Total cap', align: 'right', mono: true, sortable: true, render: (r) => fmtBig(r.market_cap.total) },
+    { key: 'cap_median', label: 'Median cap', align: 'right', mono: true, sortable: true, render: (r) => fmtBig(r.market_cap.median) },
     ...METRICS.map((m) => ({
       key: m.key, label: m.label, align: 'right', mono: true, sortable: true,
       render: (r) => (
-        <span title={cover(r, m.key)} className={tint(m, r.median[m.key])}>
-          {fmtMetric(m, r.median[m.key])}
-        </span>
+        <span title={cover(r, m.key)} className={tint(m, r.median[m.key])}>{fmtMetric(m, r.median[m.key])}</span>
       ),
     })),
   ]
+  const breadthCols = [
+    nameCol,
+    ...PERIODS.map(([k, label]) => ({
+      key: `perf_${k}`, label, align: 'right', mono: true, sortable: true,
+      render: (r) => <Chg v={r.performance[k]} d={1} />,
+    })),
+    { key: 'rel', label: `vs SPY ${win.toUpperCase()}`, align: 'right', mono: true, sortable: true,
+      render: (r) => <span className={signClass(r.relative?.[win])}>{fmtPts(r.relative?.[win])}</span> },
+    ...BREADTH.map((b) => ({
+      key: `br_${b.key}`, label: b.label, align: 'right', mono: true, sortable: true,
+      render: (r) => fmtShare(r.breadth?.[b.key]),
+    })),
+    { key: 'best', label: 'Best today', align: 'right', mono: true,
+      render: (r) => r.best ? <span>{r.best.symbol} <span className="text-up">{fmtSignedPct(r.best.change, 1)}</span></span> : '—' },
+    { key: 'worst', label: 'Worst today', align: 'right', mono: true,
+      render: (r) => r.worst ? <span>{r.worst.symbol} <span className="text-down">{fmtSignedPct(r.worst.change, 1)}</span></span> : '—' },
+    { key: 'spark', label: 'Trend (6M)', align: 'right', render: (r) => <Sparkline values={r.spark} width={80} height={22} /> },
+  ]
+  const columns = view === 'valuation' ? valuationCols : breadthCols
+
+  function exportCsv() {
+    const heads = ['Subsector', 'Sector', 'Names', 'Total mkt cap', 'Median mkt cap',
+      ...PERIODS.map(([, l]) => `${l} %`), `vs SPY ${win} (pts)`,
+      ...METRICS.map((m) => m.label), ...BREADTH.map((b) => `${b.label} %`)]
+    const data = sorted.map((r) => [
+      r.name, r.sector_name, r.names, r.market_cap.total, r.market_cap.median,
+      ...PERIODS.map(([k]) => r.performance[k]?.toFixed(2)), r.relative?.[win]?.toFixed(2),
+      ...METRICS.map((m) => r.median[m.key]),
+      ...BREADTH.map((b) => r.breadth?.[b.key]?.toFixed(0)),
+    ])
+    downloadCsv('subsector-comparison.csv', heads, data)
+  }
 
   return (
     <Card className="overflow-hidden">
-      <SectionHeader icon={Boxes} title="Valuation & growth — median per subsector"
-        action={<span className="text-2xs text-ink-4">green = best, red = worst in column · multiples ex-negatives</span>} />
+      <SectionHeader icon={Boxes}
+        title={view === 'valuation' ? 'Valuation & growth — median per subsector' : 'Breadth & momentum'}
+        action={
+          <div className="flex items-center gap-2">
+            <span className="hidden md:inline text-2xs text-ink-4">
+              {view === 'valuation' ? 'green = best, red = worst in column · multiples ex-negatives' : 'breadth = share of names'}
+            </span>
+            <IconButton icon={Download} label="Export CSV" size="sm" onClick={exportCsv} />
+          </div>
+        } />
+      <div className="px-3 pt-1">
+        <TabStrip tabs={[['valuation', 'Valuation & growth'], ['breadth', 'Breadth & trend']]} active={view} onChange={setView} />
+      </div>
       <DataTable
         columns={columns}
         rows={sorted}
@@ -164,17 +339,32 @@ export default function Subsectors() {
   const navigate = useNavigate()
   const { setSymbol } = useSymbol()
   const ctx = useSymbolContextMenu()
+  const [sp, setSp] = useSearchParams()
+
+  // Shareable state lives in the URL.
+  const sectorSlug = sp.get('sector') || 'technology'
+  const selected = sp.get('sub') || null
+  const sort = { key: sp.get('sort') || 'market_cap', dir: sp.get('dir') || 'desc' }
+  const win = sp.get('win') || '1m'
+  const patchSp = useCallback((patch) => {
+    setSp((prev) => {
+      const next = new URLSearchParams(prev)
+      for (const [k, v] of Object.entries(patch)) (v == null ? next.delete(k) : next.set(k, v))
+      return next
+    }, { replace: true })
+  }, [setSp])
+  const setSectorSlug = (v) => patchSp({ sector: v, sub: null })
+  const setSelected = (v) => patchSp({ sub: v })
+  const setSort = (fn) => { const n = fn(sort); patchSp({ sort: n.key, dir: n.dir }) }
 
   const [isAdmin, setIsAdmin] = useState(false)
   const [taxonomy, setTaxonomy] = useState(null)
-  const [sectorSlug, setSectorSlug] = useState('technology')
   const [summary, setSummary] = useState(null)
   const [summaryErr, setSummaryErr] = useState(null)
   const [tileSort, setTileSort] = useState('default')
-  const [selected, setSelected] = useState(null)
   const [detail, setDetail] = useState(null)
   const [detailLoading, setDetailLoading] = useState(false)
-  const [sort, setSort] = useState({ key: 'market_cap', dir: 'desc' })
+  const [earnings, setEarnings] = useState({})        // slug -> {symbol: date}
   const [newSym, setNewSym] = useState('')
   const [busy, setBusy] = useState(false)
   const summaryReq = useRef(0)
@@ -211,7 +401,7 @@ export default function Subsectors() {
     }
   }, [selected, sort.key, sort.dir])
 
-  // Pick the first subsector when the sector (or the data) changes.
+  // Pick the first subsector when none (or an unknown one) is selected.
   useEffect(() => {
     if (!summary?.subsectors?.length) return
     if (!summary.subsectors.some((s) => s.slug === selected)) setSelected(summary.subsectors[0].slug)
@@ -219,6 +409,16 @@ export default function Subsectors() {
 
   useEffect(() => { setDetail(null) }, [selected])
   useEffect(() => { loadDetail() }, [loadDetail])
+
+  // Earnings dates are slow to look up, so they load after the table, once per subsector.
+  useEffect(() => {
+    if (!selected || earnings[selected]) return
+    let live = true
+    api.getSubsectorEarnings(selected)
+      .then((r) => { if (live) setEarnings((e) => ({ ...e, [selected]: Object.fromEntries(r.earnings.map((x) => [x.symbol, x.date])) })) })
+      .catch(() => { if (live) setEarnings((e) => ({ ...e, [selected]: {} })) })
+    return () => { live = false }
+  }, [selected])
 
   // Fundamentals fill in on the server in the background; keep asking until done.
   const pending = Math.max(summary?.fundamentals_pending || 0, detail?.fundamentals_pending || 0)
@@ -237,7 +437,7 @@ export default function Subsectors() {
     setBusy(true)
     try {
       const r = await api.addSubsectorSymbols(selected, symbols)
-      if (r.skipped?.length) toast.info?.(`Already in list: ${r.skipped.join(', ')}`)
+      if (r.skipped?.length) toast.info(`Already in list: ${r.skipped.join(', ')}`)
       setNewSym('')
       await Promise.all([loadDetail(), loadSummary()])
     } catch (err) {
@@ -275,13 +475,30 @@ export default function Subsectors() {
     }
   }
 
+  function copyLink() {
+    navigator.clipboard?.writeText(window.location.href)
+      .then(() => toast.success('Link copied'))
+      .catch(() => toast.info(window.location.href))
+  }
+
+  function exportDetail() {
+    const heads = ['Symbol', 'Name', 'Price', ...PERIODS.map(([, l]) => `${l} %`), '% vs 52w high', 'Market cap',
+      ...METRICS.map((m) => m.label), 'Next earnings']
+    const data = detail.constituents.map((r) => [
+      r.symbol, r.name, r.price, ...PERIODS.map(([k]) => r[`change_${k}`]?.toFixed(2)), r.from_high?.toFixed(1),
+      r.market_cap, ...METRICS.map((m) => r[m.key]), earnings[selected]?.[r.symbol],
+    ])
+    downloadCsv(`${detail.slug}.csv`, heads, data)
+  }
+
   const openSymbol = (sym) => { setSymbol(sym); navigate(`/stocks?symbol=${sym}`) }
 
-  // Tiles: group by industry group (tech), optionally re-ordered by a window.
+  // Tiles: group by industry group / sector, or rank by a window.
   const tiles = useMemo(() => {
     const list = [...(summary?.subsectors || [])]
     if (tileSort !== 'default') {
-      const val = (s) => (tileSort === 'cap' ? s.market_cap.total : s.performance[tileSort])
+      const val = (s) => (tileSort === 'cap' ? s.market_cap.total
+        : tileSort === 'rel' ? s.relative?.[win] : s.performance[tileSort])
       list.sort((a, b) => (val(b) ?? -Infinity) - (val(a) ?? -Infinity))
       return [{ group: null, items: list }]
     }
@@ -293,7 +510,13 @@ export default function Subsectors() {
       bucket.items.push(s)
     }
     return groups
-  }, [summary, tileSort, sectorSlug])
+  }, [summary, tileSort, sectorSlug, win])
+
+  const soon = (date) => {
+    if (!date) return null
+    const days = Math.ceil((new Date(date) - new Date(new Date().toDateString())) / 86400000)
+    return days >= 0 ? days : null
+  }
 
   const detailCols = [
     { key: 'symbol', label: 'Symbol', sortable: true,
@@ -316,12 +539,26 @@ export default function Subsectors() {
       key: `change_${k}`, label, align: 'right', mono: true, sortable: true,
       render: (r) => <Chg v={r[`change_${k}`]} />,
     })),
+    { key: 'spark', label: 'Trend', align: 'right', render: (r) => <Sparkline values={r.spark} width={70} height={20} /> },
+    { key: 'from_high', label: 'vs 52w high', align: 'right', mono: true, sortable: true,
+      render: (r) => (r.from_high == null ? '—' : <span className={r.from_high >= -5 ? 'text-up' : 'text-ink-2'}>{r.from_high.toFixed(1)}%</span>) },
     { key: 'market_cap', label: 'Mkt cap', align: 'right', mono: true, sortable: true,
       render: (r) => fmtBig(r.market_cap) },
     ...METRICS.slice(0, 6).map((m) => ({
       key: m.key, label: m.label, align: 'right', mono: true, sortable: true,
       render: (r) => fmtMetric(m, r[m.key]),
     })),
+    { key: 'earn', label: 'Earnings', align: 'right', mono: true,
+      render: (r) => {
+        const e = earnings[selected]
+        if (!e) return <span className="text-ink-5">…</span>
+        const d = e[r.symbol]
+        const days = soon(d)
+        if (!d) return '—'
+        return days != null && days <= 7
+          ? <Pill variant="warn">{days === 0 ? 'today' : `in ${days}d`}</Pill>
+          : <span className="text-ink-3">{d.slice(5)}</span>
+      } },
     ...(isAdmin ? [{
       key: '_rm', label: '', align: 'right',
       render: (r) => (
@@ -333,15 +570,21 @@ export default function Subsectors() {
 
   const sectors = taxonomy?.sectors || []
   const tabs = [...sectors.map((s) => [s.slug, s.name]), ['all', 'All sectors']]
+  const soonCount = detail
+    ? detail.constituents.filter((r) => { const d = soon(earnings[selected]?.[r.symbol]); return d != null && d <= 7 }).length
+    : 0
 
   return (
     <PageShell padded fluid={false}>
       <PageHeader
         icon={Boxes}
         title="Subsectors"
-        subtitle="Subsector watchlists per sector — compare performance, size, valuation and growth"
+        subtitle="Subsector watchlists per sector — compare performance, size, valuation, breadth and growth"
         actions={
-          <Button icon={RefreshCw} onClick={refreshAll}>Refresh</Button>
+          <>
+            <IconButton icon={Link2} label="Copy link to this view" onClick={copyLink} />
+            <Button icon={RefreshCw} onClick={refreshAll}>Refresh</Button>
+          </>
         }
       />
 
@@ -363,15 +606,22 @@ export default function Subsectors() {
       )}
 
       {/* Performance tiles */}
-      <div className="flex items-center justify-between mb-2">
+      <div className="flex items-center justify-between gap-2 flex-wrap mb-2">
         <h2 className="text-2xs font-semibold text-ink-2 uppercase tracking-[0.14em]">
           Subsector performance <span className="normal-case tracking-normal text-ink-4 font-normal">· equal-weight average</span>
         </h2>
-        <Select value={tileSort} onChange={(e) => setTileSort(e.target.value)} className="!py-1 !text-xs max-w-[190px]">
-          <option value="default">Group by industry</option>
-          {PERIODS.map(([k, l]) => <option key={k} value={k}>Rank by {l}</option>)}
-          <option value="cap">Rank by total market cap</option>
-        </Select>
+        <div className="flex items-center gap-2">
+          <Select value={win} onChange={(e) => patchSp({ win: e.target.value })} className="!py-1 !text-xs max-w-[130px]"
+            title="Window used for the vs-SPY figures">
+            {PERIODS.map(([k, l]) => <option key={k} value={k}>vs SPY · {l}</option>)}
+          </Select>
+          <Select value={tileSort} onChange={(e) => setTileSort(e.target.value)} className="!py-1 !text-xs max-w-[190px]">
+            <option value="default">Group by industry</option>
+            {PERIODS.map(([k, l]) => <option key={k} value={k}>Rank by {l}</option>)}
+            <option value="rel">Rank by vs SPY</option>
+            <option value="cap">Rank by total market cap</option>
+          </Select>
+        </div>
       </div>
 
       {!summary ? (
@@ -380,12 +630,10 @@ export default function Subsectors() {
         <div className="space-y-4 mb-5">
           {tiles.map((g) => (
             <div key={g.group || 'all'}>
-              {g.group && (
-                <div className="text-2xs text-ink-4 uppercase tracking-wider mb-1.5">{g.group}</div>
-              )}
+              {g.group && <div className="text-2xs text-ink-4 uppercase tracking-wider mb-1.5">{g.group}</div>}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
                 {g.items.map((s) => (
-                  <Tile key={s.slug} s={s} active={selected === s.slug} onClick={() => setSelected(s.slug)} />
+                  <Tile key={s.slug} s={s} win={win} active={selected === s.slug} onClick={() => setSelected(s.slug)} />
                 ))}
               </div>
             </div>
@@ -393,10 +641,15 @@ export default function Subsectors() {
         </div>
       )}
 
-      {/* Valuation / growth comparison */}
       {summary && summary.subsectors.length > 0 && (
-        <div className="mb-5">
-          <Comparison rows={summary.subsectors} selected={selected} onSelect={setSelected} />
+        <div className="space-y-5 mb-5">
+          <ValueGrowthChart rows={summary.subsectors} selected={selected} onSelect={setSelected} />
+          <Comparison rows={summary.subsectors} selected={selected} onSelect={setSelected} win={win} />
+          <div className="text-2xs text-ink-4">
+            Prices: Alpaca daily bars{summary.as_of ? ` as of ${summary.as_of}` : ''} · benchmark SPY
+            {summary.benchmark?.performance?.[win] != null && ` (${win.toUpperCase()} ${fmtSignedPct(summary.benchmark.performance[win])})`}
+            {' '}· fundamentals: Yahoo Finance, Finnhub fallback · medians skip missing and negative multiples.
+          </div>
         </div>
       )}
 
@@ -413,9 +666,11 @@ export default function Subsectors() {
                 <div className="text-2xs text-ink-4">
                   {detail.sector_name}{detail.group ? ` · ${detail.group}` : ''} · {detail.constituents.length} names
                   {detail.adjacent ? ` · official GICS sector: ${detail.gics_sector}` : ''}
+                  {soonCount > 0 && <span className="text-warn"> · {soonCount} reporting within 7 days</span>}
                 </div>
               </div>
               {detailLoading && <Loader2 size={14} className="animate-spin text-ink-4" />}
+              <IconButton icon={Download} label="Export CSV" size="sm" onClick={exportDetail} />
               <Button size="sm" icon={Star} onClick={copyToWatchlist}>Copy to my watchlists</Button>
               {isAdmin && detail.removed_defaults.length > 0 && (
                 <Button size="sm" icon={RotateCcw} onClick={restoreDefaults} disabled={busy}>

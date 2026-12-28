@@ -41,6 +41,7 @@ def _sub_dict(sub: Subsector, sector: Sector) -> dict:
         "sector_slug": sector.slug,
         "sector_name": sector.name,
         "symbol_count": len(sub.members),
+        "thematic": (sub.group_name or "") == "Emerging technologies",
     }
 
 
@@ -78,7 +79,10 @@ async def taxonomy(
     return {"sectors": [
         {
             "slug": sec.slug, "name": sec.name,
-            "subsectors": [_sub_dict(sub, sec) for sub in sec.subsectors],
+            "subsectors": [
+                {**_sub_dict(sub, sec), "symbols": [m.symbol for m in sub.members]}
+                for sub in sec.subsectors
+            ],
         }
         for sec in sectors
     ]}
@@ -110,15 +114,28 @@ async def summary(
         raise HTTPException(status_code=404, detail="Sector not found")
 
     all_syms = sorted({m.symbol for _sec, sub in chosen for m in sub.members})
-    perf, perf_error = await svc.get_performance(all_syms)
+    perf, perf_error = await svc.get_performance([*all_syms, svc.BENCHMARK])
     metrics, pending = await svc.get_metrics(all_syms)
+    bench = perf.get(svc.BENCHMARK) or {}
+    bench_perf = {k: bench.get(f"change_{k}") for k in svc.PERIODS}
 
     out = []
     for sec, sub in chosen:
         syms = [m.symbol for m in sub.members]
         rows = svc.build_rows(syms, perf, metrics)
-        out.append({**_sub_dict(sub, sec), **svc.summarize(rows)})
-    return {"subsectors": out, **_feed_meta(perf_error, pending)}
+        summ = svc.summarize(rows)
+        out.append({
+            **_sub_dict(sub, sec), **summ,
+            "relative": svc.relative_to(summ["performance"], bench_perf),
+            "spark": svc.index_series(syms, perf),
+        })
+    as_of = max((p.get("as_of") for p in perf.values() if p.get("as_of")), default=None)
+    return {
+        "subsectors": out,
+        "benchmark": {"symbol": svc.BENCHMARK, "performance": bench_perf},
+        "as_of": as_of,
+        **_feed_meta(perf_error, pending),
+    }
 
 
 # ── One subsector: watchlist + sortable constituents ────────────
@@ -136,20 +153,46 @@ async def get_subsector(
         raise HTTPException(status_code=400, detail=f"sort must be one of {sorted(svc.SORT_FIELDS)}")
     sub = await _load_subsector(db, slug)
     syms = [m.symbol for m in sub.members]
-    perf, perf_error = await svc.get_performance(syms)
+    perf, perf_error = await svc.get_performance([*syms, svc.BENCHMARK])
     metrics, pending = await svc.get_metrics(syms)
     rows = svc.build_rows(syms, perf, metrics)
     defaults = set(default_symbols(sub.slug))
     for r in rows:
         r["is_default"] = r["symbol"] in defaults
+    bench = perf.get(svc.BENCHMARK) or {}
+    summ = svc.summarize(rows)
     return {
         **_sub_dict(sub, sub.sector),
         "sort": sort, "order": order,
         "constituents": svc.sort_rows(rows, sort, order == "desc"),
-        "summary": svc.summarize(rows),
+        "summary": {
+            **summ,
+            "relative": svc.relative_to(summ["performance"], {k: bench.get(f"change_{k}") for k in svc.PERIODS}),
+            "spark": svc.index_series(syms, perf),
+        },
         "removed_defaults": sorted(defaults - set(syms)),
         **_feed_meta(perf_error, pending),
     }
+
+
+@router.get("/{slug}/earnings")
+async def subsector_earnings(
+    slug: str,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(get_current_user),
+) -> dict:
+    """Upcoming earnings dates for the subsector's names (soonest first).
+
+    Separate from the main payload because the lookups are slow (one per symbol)."""
+    from app.services import fundamentals as fund
+
+    sub = await _load_subsector(db, slug)
+    rows = await fund.get_earnings_calendar([m.symbol for m in sub.members])
+    return {"slug": slug, "earnings": [
+        {"symbol": r.get("symbol"), "date": (r.get("earnings_date") or "")[:10] or None,
+         "eps_estimate": r.get("eps_estimate")}
+        for r in rows if r.get("symbol")
+    ]}
 
 
 # ── Edit constituents (admin) ────────────────────────────────────

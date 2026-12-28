@@ -110,7 +110,8 @@ export const api = {
   createWatchlist: (d) => request('POST', '/watchlists', d),
   updateWatchlist: (id, d) => request('PATCH', `/watchlists/${id}`, d),
   deleteWatchlist: (id) => request('DELETE', `/watchlists/${id}`),
-  getWatchlistQuotes: (id) => request('GET', `/watchlists/${id}/quotes`),
+  getWatchlistQuotes: (id) => request('GET', `/watchlists/${id}/quotes`),   // id may be 'all'
+  getWatchlistOverview: (id) => request('GET', `/watchlists/${id}/overview`), // id may be 'all'
 
   // ── Subsector watchlists (shared; writes are admin-only) ───────
   getSubsectorTaxonomy: () => request('GET', '/subsectors/taxonomy'),
@@ -123,6 +124,7 @@ export const api = {
   },
   getSubsector: (slug, sort = 'market_cap', order = 'desc') =>
     request('GET', `/subsectors/${slug}?sort=${sort}&order=${order}`),
+  getSubsectorEarnings: (slug) => request('GET', `/subsectors/${slug}/earnings`),
   addSubsectorSymbols: (slug, symbols) => request('POST', `/subsectors/${slug}/symbols`, { symbols }),
   removeSubsectorSymbol: (slug, symbol) => request('DELETE', `/subsectors/${slug}/symbols/${encodeURIComponent(symbol)}`),
   restoreSubsectorDefaults: (slug) => request('POST', `/subsectors/${slug}/restore-defaults`),

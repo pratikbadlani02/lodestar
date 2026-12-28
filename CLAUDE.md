@@ -140,7 +140,7 @@ data) before trusting a backtest — in-sample optimisation on one stock is most
   `values_callable=lambda x: [e.value for e in x]` so asyncpg sends enum **values**
   (`"pending"`) not names (`"PENDING"`) — keep this on any new `Enum` column or inserts
   break. Enums also use `create_type=False` (migrations own the PG type).
-- **Migrations**: `alembic/versions/` (`0001` … `0007`). Schema changes go through
+- **Migrations**: `alembic/versions/` (`0001` … `0009`). Schema changes go through
   Alembic, never `create_all`. `alembic/env.py` reads `DATABASE_URL` from env.
 - **DB access**: async SQLAlchemy 2.0. Use `AsyncSessionLocal()` from `app/core/db.py`.
   Two URLs in config: `database_url` (asyncpg, app) and `database_url_sync` (psycopg2,
@@ -179,6 +179,19 @@ Prices come from Alpaca batched daily bars (`AlpacaBroker.get_multi_bars`); mark
 from `fundamentals.get_profile` (Yahoo, Finnhub fallback), cached in Redis and loaded in the background —
 responses carry `fundamentals_pending` and the page polls until it reaches 0. Finnhub's fallback has no
 EBITDA, so EV/EBITDA (and anything Yahoo-only) is blank on Render until Yahoo is reachable.
+
+Taxonomy changes: `subsector_taxonomy.py` holds the original seed (`symbols`, migration `0007`) and later
+additions (`more` + `since: "0008"` subsectors such as quantum computing, AI infrastructure, cybersecurity;
+migration `0008` inserts only what is missing and never touches admin edits). To add more later, add a new
+migration that does the same, rather than editing what an old one seeds. Per-subsector payloads also carry an
+equal-weight index sparkline, vs-SPY excess return, breadth (% up / above 50d and 200d / near 52w high) and
+best/worst name; `/api/subsectors/{slug}/earnings` is separate because it is slow. Companies that report in a
+non-USD currency (`NON_USD_REPORTERS`, or Yahoo `financialCurrency`) get a currency tag and lose market cap
+(when not from Yahoo), P/S and EV/EBITDA, since providers mix currencies.
+
+Personal watchlists (`app/api/watchlists.py`) also gained per-symbol `items` (note, target price, tag;
+migration `0009`), `GET /watchlists/{id|all}/overview` (daily-bar performance, market cap, valuation,
+sparkline, subsector links) and `GET /watchlists/all/quotes` for the combined "All lists" view.
 
 ## API & frontend layout
 

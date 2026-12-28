@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.models import (
     BacktestStatus,
@@ -217,14 +217,23 @@ class HealthOverview(BaseModel):
 
 
 # ── Watchlists ───────────────────────────────────────────────────────────────
+class WatchlistItem(BaseModel):
+    """Per-symbol extras kept alongside a watchlist's ordered symbol list."""
+    note: Optional[str] = Field(default=None, max_length=500)
+    target: Optional[float] = Field(default=None, gt=0)
+    tag: Optional[str] = Field(default=None, max_length=30)
+
+
 class WatchlistCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     symbols: list[str] = Field(default_factory=list)
+    items: dict[str, WatchlistItem] = Field(default_factory=dict)
 
 
 class WatchlistUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=100)
     symbols: Optional[list[str]] = None
+    items: Optional[dict[str, WatchlistItem]] = None
 
 
 class WatchlistRead(BaseModel):
@@ -234,8 +243,14 @@ class WatchlistRead(BaseModel):
     name: str
     owner: str
     symbols: list[str]
+    items: dict[str, WatchlistItem] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("items", mode="before")
+    @classmethod
+    def _items_none_to_empty(cls, v):  # rows created before migration 0009 have NULL
+        return v or {}
 
 
 # ── Price Alerts ─────────────────────────────────────────────────────────────

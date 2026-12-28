@@ -298,6 +298,7 @@ class Watchlist(Base):
     name:       Mapped[str]       = mapped_column(String(100), nullable=False)
     owner:      Mapped[str]       = mapped_column(String(100), nullable=False, index=True)
     symbols:    Mapped[list]      = mapped_column(JSON, default=list)
+    items:      Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, default=dict)  # per-symbol note/target/tag
     created_at: Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 

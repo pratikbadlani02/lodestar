@@ -63,8 +63,12 @@ def _mean(values: list[float | None]) -> float | None:
 
 
 # ── Performance (price % change) ─────────────────────────────────
+SPARK_DAYS = 126          # ~6 months of trading days kept per symbol for trend lines
+BENCHMARK = "SPY"
+
+
 def _performance_from_bars(bars: list[dict]) -> dict[str, Any]:
-    """% changes from a list of Alpaca daily bars (ascending)."""
+    """% changes, trend and breadth inputs from a list of Alpaca daily bars (ascending)."""
     closes: list[tuple[date, float]] = []
     for b in bars:
         c = _num(b.get("c"))
@@ -75,7 +79,10 @@ def _performance_from_bars(bars: list[dict]) -> dict[str, Any]:
         except (KeyError, ValueError, AttributeError):
             continue
         closes.append((d, c))
-    out: dict[str, Any] = {"price": None, "as_of": None, **{f"change_{p}": None for p in PERIODS}}
+    out: dict[str, Any] = {
+        "price": None, "as_of": None, **{f"change_{p}": None for p in PERIODS},
+        "from_high": None, "above_50": None, "above_200": None, "closes": [],
+    }
     if not closes:
         return out
     last_d, last = closes[-1]
@@ -89,6 +96,14 @@ def _performance_from_bars(bars: list[dict]) -> dict[str, Any]:
     prior = [c for d, c in closes if d.year < last_d.year]
     if prior:
         out["change_ytd"] = (last / prior[-1] - 1) * 100
+    vals = [c for _d, c in closes]
+    # % below the 52-week closing high (0 = at the high).
+    out["from_high"] = (last / max(vals[-252:]) - 1) * 100
+    if len(vals) >= 50:
+        out["above_50"] = last > sum(vals[-50:]) / 50
+    if len(vals) >= 200:
+        out["above_200"] = last > sum(vals[-200:]) / 200
+    out["closes"] = [[d.isoformat(), round(c, 4)] for d, c in closes[-SPARK_DAYS:]]
     return out
 
 
@@ -103,7 +118,7 @@ async def get_performance(symbols: list[str]) -> tuple[dict[str, dict], str | No
     r = None
     try:
         r = await get_redis()
-        cached = await r.mget([f"sub:perf:v1:{s}" for s in syms]) if syms else []
+        cached = await r.mget([f"sub:perf:v2:{s}" for s in syms]) if syms else []
         for s, raw in zip(syms, cached):
             if raw:
                 result[s] = json.loads(raw)
@@ -131,7 +146,7 @@ async def get_performance(symbols: list[str]) -> tuple[dict[str, dict], str | No
                 try:
                     pipe = r.pipeline()
                     for s in chunk:
-                        pipe.set(f"sub:perf:v1:{s}", json.dumps(result[s]), ex=TTL_PERF)
+                        pipe.set(f"sub:perf:v2:{s}", json.dumps(result[s]), ex=TTL_PERF)
                     await pipe.execute()
                 except Exception as e:  # noqa: BLE001
                     logger.warning("subsector_perf_cache_write_failed", error=str(e))
@@ -255,6 +270,10 @@ def build_rows(symbols: list[str], perf: dict[str, dict], metrics: dict[str, dic
             "name": company_name(s, m),
             "price": p.get("price"),
             **{f"change_{k}": p.get(f"change_{k}") for k in PERIODS},
+            "from_high": p.get("from_high"),
+            "above_50": p.get("above_50"),
+            "above_200": p.get("above_200"),
+            "spark": [c for _d, c in (p.get("closes") or [])[-60:]],
             "market_cap": m.get("market_cap"),
             "reporting_currency": m.get("reporting_currency"),
             **{k: m.get(k) for k in METRIC_KEYS},
@@ -263,7 +282,7 @@ def build_rows(symbols: list[str], perf: dict[str, dict], metrics: dict[str, dic
 
 
 SORT_FIELDS = {
-    "symbol", "price", "market_cap", *(f"change_{k}" for k in PERIODS), *METRIC_KEYS,
+    "symbol", "price", "market_cap", "from_high", *(f"change_{k}" for k in PERIODS), *METRIC_KEYS,
 }
 
 
@@ -275,9 +294,18 @@ def sort_rows(rows: list[dict], sort: str, descending: bool) -> list[dict]:
     return have + lack
 
 
+def _share(rows: list[dict], pred, field: str) -> float | None:
+    """% of the rows that have ``field`` and satisfy ``pred`` (None when no row has it)."""
+    have = [r for r in rows if r.get(field) is not None]
+    return 100 * sum(1 for r in have if pred(r[field])) / len(have) if have else None
+
+
 def summarize(rows: list[dict]) -> dict[str, Any]:
     """Aggregate a subsector's constituent rows."""
     caps = [r["market_cap"] for r in rows if r.get("market_cap")]
+    moved = [r for r in rows if r.get("change_1d") is not None]
+    best = max(moved, key=lambda r: r["change_1d"], default=None)
+    worst = min(moved, key=lambda r: r["change_1d"], default=None)
     return {
         "names": len(rows),
         "priced": sum(1 for r in rows if r.get("price") is not None),
@@ -291,4 +319,41 @@ def summarize(rows: list[dict]) -> dict[str, Any]:
         "median": {k: _median([r.get(k) for r in rows]) for k in METRIC_KEYS},
         # How many names actually contributed to each median.
         "coverage": {k: sum(1 for r in rows if r.get(k) is not None) for k in METRIC_KEYS},
+        # Share of names that are up / above their moving averages / near the 52-week high.
+        "breadth": {
+            "up_1d": _share(rows, lambda v: v > 0, "change_1d"),
+            "up_1m": _share(rows, lambda v: v > 0, "change_1m"),
+            "above_50": _share(rows, bool, "above_50"),
+            "above_200": _share(rows, bool, "above_200"),
+            "near_high": _share(rows, lambda v: v >= -5, "from_high"),
+        },
+        "best": {"symbol": best["symbol"], "change": best["change_1d"]} if best else None,
+        "worst": {"symbol": worst["symbol"], "change": worst["change_1d"]} if worst else None,
     }
+
+
+def relative_to(performance: dict[str, float | None], bench: dict[str, float | None]) -> dict[str, float | None]:
+    """Excess return over the benchmark, in percentage points, per window."""
+    return {
+        k: (performance[k] - bench[k]) if performance.get(k) is not None and bench.get(k) is not None else None
+        for k in PERIODS
+    }
+
+
+def index_series(symbols: list[str], perf: dict[str, dict]) -> list[float]:
+    """Equal-weight index (base 100) of the symbols over the cached window.
+
+    Daily-rebalanced: each day's move is the average move of the names that traded on
+    both that day and the previous one, so names listed mid-window don't cause jumps.
+    """
+    by_symbol = {s: dict(perf[s]["closes"]) for s in symbols if perf.get(s, {}).get("closes")}
+    dates = sorted({d for series in by_symbol.values() for d in series})
+    level, out, prev = 100.0, [], None
+    for d in dates:
+        if prev is not None:
+            moves = [series[d] / series[prev] - 1 for series in by_symbol.values() if d in series and prev in series]
+            if moves:
+                level *= 1 + sum(moves) / len(moves)
+        out.append(round(level, 3))
+        prev = d
+    return out
