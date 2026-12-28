@@ -39,7 +39,7 @@ def upgrade() -> None:
     for sec in TAXONOMY:
         for order, sub in enumerate(sec["subsectors"]):
             if sub["since"] > "0010":
-                continue                                     # belongs to a later migration (none yet)
+                continue                                     # belongs to a later migration
             if sub["slug"] not in sub_ids:
                 sid = uuid.uuid4()
                 sub_ids[sub["slug"]] = sid

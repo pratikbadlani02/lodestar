@@ -140,7 +140,7 @@ data) before trusting a backtest — in-sample optimisation on one stock is most
   `values_callable=lambda x: [e.value for e in x]` so asyncpg sends enum **values**
   (`"pending"`) not names (`"PENDING"`) — keep this on any new `Enum` column or inserts
   break. Enums also use `create_type=False` (migrations own the PG type).
-- **Migrations**: `alembic/versions/` (`0001` … `0010`). Schema changes go through
+- **Migrations**: `alembic/versions/` (`0001` … `0011`). Schema changes go through
   Alembic, never `create_all`. `alembic/env.py` reads `DATABASE_URL` from env.
 - **DB access**: async SQLAlchemy 2.0. Use `AsyncSessionLocal()` from `app/core/db.py`.
   Two URLs in config: `database_url` (asyncpg, app) and `database_url_sync` (psycopg2,
@@ -189,9 +189,9 @@ subsectors so switching is instant. Watchlist overview uses 5-minute prices.
 Taxonomy changes: `subsector_taxonomy.py` is versioned (`VERSIONS` = migration numbers): each subsector has
 `since` (the version that created it) and `adds[version]` (names added later), and `seed_symbols(sub, upto)`
 returns the list as of a version. Migration `0007` seeded the original, `0008` the emerging-tech themes plus
-more names, `0010` more names and new subsectors in every sector; each inserts only what is missing for its own
+more names, `0010` more names and new subsectors in every sector, `0011` the same again for the non-tech sectors; each inserts only what is missing for its own
 version and never touches admin edits (a name an admin removed stays removed). To extend again: add a new
-version string, new `adds`/subsectors tagged with it, and a new migration copying `0010`'s pattern — never edit
+version string, new `adds`/subsectors tagged with it, and a new migration copying `0011`'s pattern — never edit
 what an old version seeds. Per-subsector payloads also carry an
 equal-weight index sparkline, vs-SPY excess return, breadth (% up / above 50d and 200d / near 52w high) and
 best/worst name; `/api/subsectors/{slug}/earnings` is separate because it is slow. Companies that report in a
