@@ -397,6 +397,13 @@ async def start(slug: str, user: str, is_admin: bool) -> dict[str, Any]:
     if not known:
         raise Refused("Unknown subsector.", 404)
     r = await get_redis()
+    # A stored failure must not block a retry: only an in-flight job holds the slot.
+    try:
+        prev = json.loads(await r.get(_state_key(slug)) or "{}")
+    except (ValueError, TypeError):
+        prev = {}
+    if prev.get("status") == "error":
+        await r.delete(_state_key(slug))
     locked = await r.set(_state_key(slug), json.dumps({"status": "generating", "by": user, "at": time.time()}),
                          ex=STATE_TTL, nx=True)
     if locked:
