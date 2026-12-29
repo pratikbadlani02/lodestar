@@ -234,6 +234,16 @@ database, so it works signed-out. `lib/api.js` adds it as a virtual list (`id: '
 users and routes its quotes/overview through `POST /watchlists/adhoc/{quotes,overview}`, its edits to localStorage, and
 "All lists" merges it in — so every list picker shows it. The Watchlists page has a "Save a copy to my account" button.
 
+## Sentiment scanner (`app/services/sentiment_scanner.py`, `/api/market/sentiment-scan*`)
+
+Ranks a universe by five fused signals (momentum, news, earnings track, analyst, insider) in a background job, cached in
+Redis (15 min; 5 min for movers). Besides the curated 15-name baskets (`UNIVERSES`) it has *dynamic* universes resolved at scan
+time: `movers` (Alpaca top gainers/losers + most-active, plain tickers, price >= $5 — changes daily) and `sector:<slug>` /
+`sub:<slug>` from the subsector taxonomy. A dynamic universe is far bigger than a scan can afford, so `_shortlist` ranks it with one
+batched daily-bars call (`subsectors.get_performance`, blend of 1w/1m/3m change) and scores only the top `SCAN_CAP` (25) in
+depth; the result carries `universe_size` and the page says so. `/sentiment-scan/universes` returns `universes` plus the
+taxonomy's `sectors` (each with `subsectors`). Unknown universe keys are a 400.
+
 ## API & frontend layout
 
 - **API routers** live in `app/api/` and are all mounted under `/api` in `app/main.py`

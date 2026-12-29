@@ -39,8 +39,9 @@ export default function SentimentScanner() {
   const { setSymbol } = useSymbol()
   const { market } = useMarket()
   const ctx = useSymbolContextMenu()
-  const [sel, setSel] = useState(market === 'in' ? 'in_nifty' : 'megacap')  // preset key or `wl:<id>`
+  const [sel, setSel] = useState(market === 'in' ? 'in_nifty' : 'movers')  // preset key, sector:/sub: key or `wl:<id>`
   const [presets, setPresets] = useState(FALLBACK_PRESETS)
+  const [sectors, setSectors] = useState([])
   const [watchlists, setWatchlists] = useState([])
   const [data, setData] = useState(null)
   const [err, setErr] = useState('')
@@ -53,11 +54,14 @@ export default function SentimentScanner() {
   useEffect(() => {
     api.getSentimentUniverses(market).then((d) => {
       const list = d?.universes?.length ? d.universes : FALLBACK_PRESETS
+      const secs = d?.sectors || []
       setPresets(list)
+      setSectors(secs)
       // Keep selection valid for the active market; otherwise pick its first universe.
-      setSel((cur) => (cur.startsWith('wl:') || list.some((u) => u.key === cur))
+      const known = new Set([...list.map((u) => u.key), ...secs.flatMap((s) => [s.key, ...s.subsectors.map((x) => x.key)])])
+      setSel((cur) => (cur.startsWith('wl:') || known.has(cur))
         ? cur : (list[0]?.key || (market === 'in' ? 'in_nifty' : 'megacap')))
-    }).catch(() => setPresets(FALLBACK_PRESETS))
+    }).catch(() => { setPresets(FALLBACK_PRESETS); setSectors([]) })
     let hasToken = false
     try { hasToken = !!sessionStorage.getItem('quant_token') } catch { /* ignore */ }
     if (hasToken) api.listWatchlists(market).then((ws) => setWatchlists(Array.isArray(ws) ? ws : [])).catch(() => {})
@@ -109,6 +113,16 @@ export default function SentimentScanner() {
                 <optgroup label="Universes">
                   {presets.map((u) => <option key={u.key} value={u.key}>{u.label}</option>)}
                 </optgroup>
+                {sectors.length > 0 && (
+                  <optgroup label="Sectors (top 25 by momentum)">
+                    {sectors.map((s) => <option key={s.key} value={s.key}>{s.label} ({s.count})</option>)}
+                  </optgroup>
+                )}
+                {sectors.map((s) => (
+                  <optgroup key={s.key} label={`${s.label} subsectors`}>
+                    {s.subsectors.map((x) => <option key={x.key} value={x.key}>{x.label} ({x.count})</option>)}
+                  </optgroup>
+                ))}
                 {watchlists.length > 0 && (
                   <optgroup label="My watchlists">
                     {watchlists.map((w) => (
@@ -134,7 +148,7 @@ export default function SentimentScanner() {
             <div className="font-display font-semibold text-ink-1">Scanning {data?.label || 'the market'}…</div>
             <p className="text-sm text-ink-3 mt-1.5 max-w-md leading-relaxed">
               Fusing momentum, news sentiment, earnings track record, analyst targets and insider flow across the
-              universe. The first scan can take up to a minute; after that it’s cached and instant.
+              universe. The first scan can take a minute or two; after that it’s cached and instant.
             </p>
           </div>
         </Card>
@@ -218,6 +232,7 @@ export default function SentimentScanner() {
 
           <p className="text-2xs text-ink-5 text-center mt-4 leading-relaxed">
             Composite of momentum · news sentiment · earnings track · analyst targets · insider flow.
+            {data?.universe_size > data?.count && <> Scored the {data.count} strongest of {data.universe_size} names by recent price momentum.</>}
             {genAt && <> Generated {genAt.toLocaleTimeString()}.</>} Educational research, not investment advice.
           </p>
         </>

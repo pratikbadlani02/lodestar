@@ -496,17 +496,42 @@ async def get_short_interest(symbol: str) -> dict:
 @router.get("/sentiment-scan/universes")
 async def sentiment_scan_universes(
     market: str = Query(default="us", description="us | in"),
+    db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """List the curated universes the scanner can run, scoped to the market."""
+    """List what the scanner can run, scoped to the market.
+
+    `universes` are the curated baskets (plus, for the US, "Today's movers"); `sectors` and
+    `subsectors` come from the subsector taxonomy and are scanned via a price-screen shortlist.
+    """
+    from app.core.models import Sector
+    from sqlalchemy.orm import selectinload
+    from app.core.models import Subsector
     from app.services import sentiment_scanner as scanner
     mkt = get_market(market).value
-    return {
-        "universes": [
-            {"key": k, "label": v["label"], "count": len(v["symbols"])}
-            for k, v in scanner.UNIVERSES.items()
-            if v.get("market", "us") == mkt
-        ]
-    }
+    universes = [
+        {"key": k, "label": v["label"], "count": len(v["symbols"])}
+        for k, v in scanner.UNIVERSES.items()
+        if v.get("market", "us") == mkt
+    ]
+    sectors: list[dict] = []
+    if mkt == "us":
+        universes.insert(0, {"key": scanner.DISCOVER_KEY, "label": "Today's movers & most active", "count": None})
+        try:
+            res = await db.execute(
+                select(Sector).order_by(Sector.sort_order)
+                .options(selectinload(Sector.subsectors).selectinload(Subsector.members)))
+            for sec in res.scalars().unique().all():
+                sectors.append({
+                    "key": f"sector:{sec.slug}", "label": sec.name,
+                    "count": len({m.symbol for sub in sec.subsectors for m in sub.members}),
+                    "subsectors": [
+                        {"key": f"sub:{sub.slug}", "label": sub.name, "count": len(sub.members)}
+                        for sub in sec.subsectors if sub.members
+                    ],
+                })
+        except Exception:  # noqa: BLE001 — taxonomy is optional (no DB / not migrated)
+            sectors = []
+    return {"universes": universes, "sectors": sectors}
 
 
 @router.get("/sentiment-scan")
@@ -528,6 +553,8 @@ async def sentiment_scan(
         syms = [s.strip().upper() for s in symbols.split(",") if s.strip()][:30]
         # Distinct cache key per custom list so different lists don't collide.
         universe = "custom:" + hashlib.md5(",".join(sorted(syms)).encode()).hexdigest()[:8]
+    elif not (universe in scanner.UNIVERSES or scanner.is_dynamic(universe)):
+        raise HTTPException(status_code=400, detail=f"Unknown universe '{universe}'")
     return await scanner.get_or_trigger(universe, symbols=syms, refresh=refresh)
 
 

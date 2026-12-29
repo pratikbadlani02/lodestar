@@ -27,6 +27,8 @@ from app.services.control import get_redis
 logger = structlog.get_logger()
 
 SCAN_TTL = 900          # ranked result cached 15 min
+MOVERS_TTL = 300        # "today's movers" changes through the day, so cache it only 5 min
+SCAN_CAP = 25           # most names scored in depth per scan (each costs several upstream calls)
 LOCK_TTL = 180          # guards against duplicate concurrent scans
 MAX_CONCURRENCY = 3     # gentle on yfinance/Alpaca + the bounded Redis pool
 
@@ -125,10 +127,111 @@ def universe_symbols(key: str) -> list[str]:
     return UNIVERSES.get(key, UNIVERSES[DEFAULT_UNIVERSE])["symbols"]
 
 
+# Dynamic universes are resolved when the scan runs, not hardcoded: today's movers, or the
+# subsector taxonomy's sectors (`sector:<slug>`) and subsectors (`sub:<slug>`). They are far
+# larger than SCAN_CAP, so `_shortlist` narrows them first with a cheap price screen.
+DISCOVER_KEY = "movers"
+_SLUG_OK = set("abcdefghijklmnopqrstuvwxyz0123456789-_")
+
+
+def is_dynamic(key: str) -> bool:
+    return key == DISCOVER_KEY or key.startswith(("sector:", "sub:"))
+
+
 def _label(key: str) -> str:
     if key.startswith("custom"):
         return "Custom list"
+    if key == DISCOVER_KEY:
+        return "Today's movers & most active"
+    if key.startswith(("sector:", "sub:")):
+        return key.split(":", 1)[1].replace("-", " ").replace("_", " ").title()
     return UNIVERSES.get(key, {}).get("label", key)
+
+
+def _plain_ticker(sym: str) -> bool:
+    return 1 <= len(sym) <= 5 and sym.isalpha()
+
+
+async def _movers_symbols() -> list[str]:
+    """Today's top gainers/losers plus most-active names, minus penny stocks, warrants and units."""
+    broker = get_broker()
+    moved, active = await asyncio.gather(
+        broker.get_movers(top=20), broker.get_most_actives(top=20), return_exceptions=True)
+    if isinstance(moved, Exception) and isinstance(active, Exception):
+        raise RuntimeError(f"movers feed unavailable: {moved}")
+    seen: dict[str, None] = {}
+    rows: list[dict[str, Any]] = []
+    if not isinstance(moved, Exception):
+        rows += (moved.get("gainers") or []) + (moved.get("losers") or [])
+    if not isinstance(active, Exception):
+        rows += active.get("most_actives") or []
+    for row in rows:
+        sym = str(row.get("symbol") or "").upper()
+        price = row.get("price")
+        if _plain_ticker(sym) and (price is None or price >= 5):
+            seen[sym] = None
+    return list(seen)
+
+
+async def _taxonomy_symbols(key: str) -> tuple[str, list[str]]:
+    """(label, symbols) for `sector:<slug>` / `sub:<slug>` from the subsector tables."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+    from app.core.db import AsyncSessionLocal
+    from app.core.models import Sector, Subsector
+
+    kind, _, slug = key.partition(":")
+    if not slug or set(slug) - _SLUG_OK:
+        raise ValueError(f"unknown universe: {key}")
+    async with AsyncSessionLocal() as db:
+        if kind == "sector":
+            sec = (await db.execute(
+                select(Sector).where(Sector.slug == slug)
+                .options(selectinload(Sector.subsectors).selectinload(Subsector.members))
+            )).scalars().first()
+            if not sec:
+                raise ValueError(f"unknown sector: {slug}")
+            syms = [m.symbol for sub in sec.subsectors for m in sub.members]
+            return sec.name, list(dict.fromkeys(syms))
+        sub = (await db.execute(
+            select(Subsector).where(Subsector.slug == slug).options(selectinload(Subsector.members))
+        )).scalars().first()
+        if not sub:
+            raise ValueError(f"unknown subsector: {slug}")
+        return sub.name, [m.symbol for m in sub.members]
+
+
+async def resolve_universe(key: str) -> tuple[str, list[str]]:
+    if key == DISCOVER_KEY:
+        return _label(key), await _movers_symbols()
+    return await _taxonomy_symbols(key)
+
+
+async def _shortlist(symbols: list[str], cap: int = SCAN_CAP, min_price: float = 0.0) -> list[str]:
+    """Narrow a big universe to ``cap`` names worth a full scan.
+
+    One batched daily-bars call ranks every name by a blend of 1-week / 1-month / 3-month change,
+    so a 150-name sector costs about as much as a 15-name list. Names without price history are
+    dropped (the full scan couldn't score them either).
+    """
+    if len(symbols) <= cap and not min_price:
+        return symbols
+    from app.services import subsectors as sub_svc
+    perf, _err = await sub_svc.get_performance(symbols, max_age=3600)
+
+    def score(sym: str) -> float | None:
+        p = perf.get(sym.upper()) or {}
+        if min_price and (p.get("price") or 0) < min_price:
+            return None
+        parts = [(p.get("change_1w"), 0.3), (p.get("change_1m"), 0.4), (p.get("change_3m"), 0.3)]
+        got = [(v, w) for v, w in parts if v is not None]
+        return sum(v * w for v, w in got) / sum(w for _v, w in got) if got else None
+
+    scored = [(score(s), s) for s in symbols]
+    ranked = sorted((x for x in scored if x[0] is not None), reverse=True)
+    if not ranked:                       # price feed down: fall back to the head of the list
+        return symbols[:cap]
+    return [s for _sc, s in ranked[:cap]]
 
 
 def _build_pick(symbol: str, a: dict[str, Any], news_net: int | None) -> dict[str, Any] | None:
@@ -277,11 +380,23 @@ async def _news_net_by_symbol(symbols: list[str]) -> dict[str, int]:
     return out
 
 
-async def run_scan(universe_key: str, symbols: list[str]) -> None:
-    """Background job: compute + rank picks, cache the result in Redis."""
+async def run_scan(universe_key: str, symbols: list[str] | None) -> None:
+    """Background job: compute + rank picks, cache the result in Redis.
+
+    ``symbols`` is None for a dynamic universe (movers / sector / subsector), which is resolved
+    here and shortlisted to SCAN_CAP names.
+    """
     r = await get_redis()
     key = f"sentiment:scan:{universe_key}"
     try:
+        label = _label(universe_key)
+        universe_size = len(symbols) if symbols else 0
+        if symbols is None:
+            label, symbols = await resolve_universe(universe_key)
+            universe_size = len(symbols)
+            if not symbols:
+                raise ValueError("no symbols found for this universe")
+            symbols = await _shortlist(symbols, min_price=5.0 if universe_key == DISCOVER_KEY else 0.0)
         news_net = await _news_net_by_symbol(symbols)
         sem = asyncio.Semaphore(MAX_CONCURRENCY)
 
@@ -303,7 +418,8 @@ async def run_scan(universe_key: str, symbols: list[str]) -> None:
         payload = {
             "status": "ready",
             "universe": universe_key,
-            "label": _label(universe_key),
+            "label": label,
+            "universe_size": universe_size,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "count": len(picks),
             "picks": picks,
@@ -316,7 +432,7 @@ async def run_scan(universe_key: str, symbols: list[str]) -> None:
         )
         if picks and not yahoo_ok:
             logger.warning("sentiment_scan_no_yahoo_signals", universe=universe_key, count=len(picks))
-        await r.set(key, json.dumps(payload, default=str), ex=SCAN_TTL if (yahoo_ok or not picks) else 120)
+        await r.set(key, json.dumps(payload, default=str), ex=(MOVERS_TTL if universe_key == DISCOVER_KEY else SCAN_TTL) if (yahoo_ok or not picks) else 120)
         logger.info("sentiment_scan_done", universe=universe_key, count=len(picks))
     except Exception as e:  # noqa: BLE001
         logger.error("sentiment_scan_failed", universe=universe_key, error=str(e))
@@ -330,7 +446,8 @@ async def run_scan(universe_key: str, symbols: list[str]) -> None:
 
 async def get_or_trigger(universe_key: str, symbols: list[str] | None = None, refresh: bool = False) -> dict[str, Any]:
     """Return the cached ranked scan, or kick off a background scan and report progress."""
-    syms = symbols or universe_symbols(universe_key)
+    dynamic = symbols is None and is_dynamic(universe_key)
+    syms = None if dynamic else (symbols or universe_symbols(universe_key))
     r = await get_redis()
     key = f"sentiment:scan:{universe_key}"
 
@@ -352,5 +469,5 @@ async def get_or_trigger(universe_key: str, symbols: list[str] | None = None, re
         "status": "scanning",
         "universe": universe_key,
         "label": _label(universe_key),
-        "count": len(syms),
+        "count": len(syms) if syms else None,
     }
