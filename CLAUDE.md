@@ -240,7 +240,8 @@ Test offline with a fake server and `GEMINI_API_BASE`; the key is only ever sent
 Revenue, net income, operating cash flow and free cash flow (last 12 months, US dollars) are columns on the subsector table:
 `subsectors.add_financials` reads them from SEC EDGAR (`sec_financials.get_financials`, `ttm`, else the last fiscal year; `fin_basis`
 says which) when a symbol's metrics load, and `get_metrics` backfills them onto older cached entries (marker `fin_ts`). Foreign
-filers that report in another currency stay blank, like P/S. The page's own cache key is versioned (`lodestar_sub_cache_v2`):
+filers that report in another currency stay blank, like P/S. The constituents table has a column selector (Valuation & growth /
+Revenue, profit & cash flow / All columns, kept in `quant_sub_cols`) because all of them together are wider than the card. The page's own cache key is versioned (`lodestar_sub_cache_v2`):
 bump it whenever the payload gains fields, or users see the old shape until their cache expires.
 
 Personal watchlists (`app/api/watchlists.py`) also gained per-symbol `items` (note, target price, tag;

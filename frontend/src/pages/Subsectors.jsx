@@ -507,6 +507,9 @@ export default function Subsectors() {
   const setSelected = (v) => patchSp({ sub: v })
   const setSort = (fn) => { const n = fn(sort); patchSp({ sort: n.key, dir: n.dir }) }
 
+  // Which column groups the constituents table shows (all of them are wider than the card).
+  const [cols, setColsState] = useState(() => { try { return localStorage.getItem('quant_sub_cols') || 'valuation' } catch { return 'valuation' } })
+  const setCols = (v) => { setColsState(v); try { localStorage.setItem('quant_sub_cols', v) } catch { /* private mode */ } }
   const [ttl, setTtlState] = useState(getTtl)       // how long loaded data is reused (seconds)
   const changeTtl = (v) => { setTtl(v); setTtlState(v) }
   const [isAdmin, setIsAdmin] = useState(false)
@@ -784,11 +787,11 @@ export default function Subsectors() {
       render: (r) => (r.from_high == null ? '—' : <span className={r.from_high >= -5 ? 'text-up' : 'text-ink-2'}>{r.from_high.toFixed(1)}%</span>) },
     { key: 'market_cap', label: 'Mkt cap', term: 'marketcap', align: 'right', mono: true, sortable: true,
       render: (r) => fmtBig(r.market_cap) },
-    ...METRICS.slice(0, 6).map((m) => ({
+    ...(cols === 'financials' ? [] : METRICS.slice(0, 6).map((m) => ({
       key: m.key, label: m.label, term: m.term, align: 'right', mono: true, sortable: true,
       render: (r) => fmtMetric(m, r[m.key]),
-    })),
-    ...FIN_COLS.map((m) => ({
+    }))),
+    ...(cols === 'valuation' ? [] : FIN_COLS).map((m) => ({
       key: m.key, label: m.label, term: m.term, align: 'right', mono: true, sortable: true,
       render: (r) => (r[m.key] == null ? '—'
         : <span className={r[m.key] < 0 ? 'text-down' : ''} title={r.fin_basis === 'fy' ? 'Last fiscal year (fewer than four quarters filed)' : 'Last 12 months, from SEC filings'}>{fmtUsd(r[m.key])}</span>),
@@ -955,6 +958,11 @@ export default function Subsectors() {
             </div>
             <SubsectorAbout slug={selected} />
             <SubsectorAiSummary slug={selected} name={detail?.name} />
+            <div className="px-3 pt-1 flex items-center justify-between gap-3">
+              <TabStrip tabs={[['valuation', 'Valuation & growth'], ['financials', 'Revenue, profit & cash flow'], ['all', 'All columns']]}
+                active={cols} onChange={setCols} />
+              {cols === 'all' && <span className="hidden md:inline text-2xs text-ink-4">Wide: scroll the table sideways</span>}
+            </div>
             <DataTable
               columns={detailCols}
               rows={sortedRows}
