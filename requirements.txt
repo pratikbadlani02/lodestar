@@ -33,3 +33,4 @@ pydantic>=2.7.0
 pydantic-settings>=2.3.0
 python-dotenv>=1.0.0
 structlog>=24.1.0
+cryptography>=42.0.0   # state backup encryption (also pulled in by python-jose)

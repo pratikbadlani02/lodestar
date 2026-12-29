@@ -73,6 +73,19 @@ class Settings(BaseSettings):
     gemini_api_base: str = ""        # override the endpoint prefix (…/models); empty = try AI Studio, then Vertex
     ai_summary_daily_limit: int = 10  # generations per non-admin user per day
 
+    # Durable copy of the app's own state (users, watchlists, strategies, subsector edits, AI snapshots…), kept
+    # outside the database so a deleted/expired DB can be rebuilt. Written to a branch of a GitHub repo (never
+    # main) with a fine-grained token that has Contents: read & write on it. Holds no password hashes or API keys.
+    # BACKUP_PASSPHRASE is optional: set it to encrypt the file (advised when the repo is public) — and keep it
+    # somewhere other than Render too, because without it the copy cannot be opened.
+    backup_github_token: str = ""
+    backup_github_repo: str = ""                 # "owner/name"
+    backup_passphrase: str = ""
+    backup_branch: str = "state-backup"
+    backup_path: str = "lodestar-state.enc"
+    backup_autorestore: bool = True              # restore on boot when the database has no people-created data
+    backup_interval_hours: int = Field(default=24, ge=1, le=720)   # at most this often (and only if data changed)
+
     # SEC EDGAR (no key needed) supplies company financials where Yahoo is blocked. The SEC asks
     # automated clients to identify themselves; set this to "YourApp you@example.com" if requests
     # start getting 403s. Never put a secret here — it is sent as a header.

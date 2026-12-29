@@ -39,7 +39,7 @@ logger = get_logger(__name__)
 MAX_COMPANIES = 20           # most names written up per subsector (largest by market cap)
 STATE_TTL = 300              # a "generating" marker lives this long if the job dies
 ERROR_TTL = 600
-STALE_AFTER_DAYS = 30
+STALE_AFTER_DAYS = 365      # a snapshot rarely goes out of date; it is only flagged after a year
 HTTP_TIMEOUT = 150.0
 STUDIO = "https://generativelanguage.googleapis.com/v1beta/models"
 VERTEX = "https://aiplatform.googleapis.com/v1/publishers/google/models"
@@ -388,10 +388,18 @@ async def _consume_quota(user: str) -> None:
         raise Refused(f"Daily limit of {limit} AI snapshots reached; try again tomorrow.", 429)
 
 
-async def start(slug: str, user: str, is_admin: bool) -> dict[str, Any]:
-    """Begin generating (or refreshing) a snapshot in the background."""
+async def start(slug: str, user: str, is_admin: bool, force: bool = False) -> dict[str, Any]:
+    """Begin generating a snapshot in the background.
+
+    A subsector that already has one is left alone: a plain request just returns it, so nobody pays for a
+    rewrite by accident. Only an admin can replace it (``force``)."""
     if not enabled():
         raise Refused("AI snapshots are not configured on this server (no GEMINI_API_KEY).", 503)
+    if await _stored(slug):
+        if not force:
+            return await status(slug)
+        if not is_admin:
+            raise Refused("A snapshot already exists; only an admin can replace it.", 403)
     async with AsyncSessionLocal() as db:
         known = (await db.execute(select(Subsector.id).where(Subsector.slug == slug))).first()
     if not known:

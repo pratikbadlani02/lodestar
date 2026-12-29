@@ -16,11 +16,15 @@ Trade-offs to be aware of:
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from app.core.config import settings
 from app.core.logging import get_logger
+from app.services.backup import scheduled_backup
 from app.tasks import (
     check_price_alerts,
     compute_strategy_pnl,
@@ -97,6 +101,14 @@ def register_jobs(scheduler: AsyncIOScheduler) -> None:
         CronTrigger(minute=5),  # at :05 of every hour
         id="fetch_market_data",
         name="Refresh market data (hourly @ :05)",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        scheduled_backup,
+        # Ticks hourly (and 3 min after start) but only acts when BACKUP_INTERVAL_HOURS have passed since the last check.
+        IntervalTrigger(hours=1, jitter=120, start_date=datetime.now(timezone.utc) + timedelta(minutes=3)),
+        id="state_backup",
+        name="Back up app state (daily at most, only when changed)",
         replace_existing=True,
     )
     scheduler.add_job(

@@ -957,7 +957,7 @@ export default function Subsectors() {
               )}
             </div>
             <SubsectorAbout slug={selected} />
-            <SubsectorAiSummary slug={selected} name={detail?.name} />
+            <SubsectorAiSummary slug={selected} name={detail?.name} canRefresh={isAdmin} />
             <div className="px-3 pt-1 flex items-center justify-between gap-3">
               <TabStrip tabs={[['valuation', 'Valuation & growth'], ['financials', 'Revenue, profit & cash flow'], ['all', 'All columns']]}
                 active={cols} onChange={setCols} />

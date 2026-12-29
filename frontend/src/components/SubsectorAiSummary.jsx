@@ -66,7 +66,7 @@ function ago(iso) {
   return `${Math.round(mins / 1440)} days ago`
 }
 
-export default function SubsectorAiSummary({ slug, name }) {
+export default function SubsectorAiSummary({ slug, name, canRefresh = false }) {
   const [st, setSt] = useState(null)       // {enabled, status, summary, error}
   const [err, setErr] = useState('')
   const [open, setOpen] = useState(true)
@@ -94,11 +94,12 @@ export default function SubsectorAiSummary({ slug, name }) {
     return () => { live.current = null; if (timer.current) clearTimeout(timer.current) }
   }, [slug, load])
 
-  async function generate() {
+  async function generate(force = false) {
+    if (force && !window.confirm('Replace the saved snapshot with a new one? Snapshots rarely go out of date, and a rewrite uses AI quota.')) return
     setBusy(true); setErr('')
     if (timer.current) clearTimeout(timer.current)
     try {
-      const d = await api.generateSubsectorAiSummary(slug)
+      const d = await api.generateSubsectorAiSummary(slug, force)
       setSt(d)
       if (d.status === 'generating') timer.current = setTimeout(() => load(slug), POLL_MS)
     } catch (e) {
@@ -120,9 +121,9 @@ export default function SubsectorAiSummary({ slug, name }) {
           <Pill variant="neutral">{sum && sum.grounded === false ? 'AI · no live search' : 'AI · Google Search'}</Pill>
           {open ? <ChevronUp size={14} className="text-ink-4" /> : <ChevronDown size={14} className="text-ink-4" />}
         </button>
-        {sum && !generating && (
-          <Button size="xs" variant="ghost" icon={RefreshCw} onClick={generate} disabled={busy || !st?.enabled}
-            title="Write a fresh snapshot">Refresh</Button>
+        {sum && !generating && canRefresh && (
+          <Button size="xs" variant="ghost" icon={RefreshCw} onClick={() => generate(true)} disabled={busy || !st?.enabled}
+            title="Replace the saved snapshot (admin)">Rewrite</Button>
         )}
       </div>
 
@@ -140,7 +141,7 @@ export default function SubsectorAiSummary({ slug, name }) {
                 data plus a live Google Search. It takes about a minute, and is saved for next time.
               </p>
               {st.enabled
-                ? <Button variant="primary" icon={Sparkles} onClick={generate} disabled={busy}>Generate snapshot</Button>
+                ? <Button variant="primary" icon={Sparkles} onClick={() => generate(false)} disabled={busy}>Generate snapshot</Button>
                 : <Pill variant="warn">Not set up on this server (GEMINI_API_KEY)</Pill>}
             </div>
           )}
@@ -162,7 +163,7 @@ export default function SubsectorAiSummary({ slug, name }) {
           {sum && (
             <div className={generating ? 'opacity-50 mt-3' : ''}>
               {st?.error && st.status !== 'generating' && <Alert variant="error" className="mb-3">Refresh failed: {st.error}</Alert>}
-              {sum.stale && <Alert variant="warn" className="mb-3">This snapshot is over a month old — refresh it for current information.</Alert>}
+              {sum.stale && <Alert variant="warn" className="mb-3">This snapshot is over a year old — an admin can rewrite it for current information.</Alert>}
               {sum.overview && <p className="text-sm text-ink-1 leading-relaxed mb-3">{sum.overview}</p>}
 
               {(sum.compare_tips?.length > 0 || sum.watch?.length > 0) && (

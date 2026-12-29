@@ -352,14 +352,15 @@ async def get_ai_summary(
 @router.post("/{slug}/ai-summary", status_code=202)
 async def generate_ai_summary(
     slug: str,
+    force: bool = Query(default=False, description="Replace an existing snapshot (admin only)"),
     db: AsyncSession = Depends(get_db),
     user: str = Depends(get_current_user),
 ) -> dict:
-    """Start (or refresh) the snapshot in the background; poll GET for the result.
-    Any logged-in user may; non-admins are capped per day (`AI_SUMMARY_DAILY_LIMIT`)."""
+    """Start the snapshot in the background; poll GET for the result. Does nothing when one already exists
+    unless `force=true` (admin only). Non-admins are capped per day (`AI_SUMMARY_DAILY_LIMIT`)."""
     await _load_subsector(db, slug)
     try:
-        out = await ai_summary.start(slug, user, await _is_admin(user))
+        out = await ai_summary.start(slug, user, await _is_admin(user), force=force)
     except ai_summary.Refused as e:
         raise HTTPException(status_code=e.status, detail=str(e))
     await audit(db, user, "subsector.ai_summary", resource=slug, details={})

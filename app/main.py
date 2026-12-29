@@ -8,12 +8,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import account, audit, auth, backtests, control, health, market, orders, strategies
-from app.api import realtime, watchlists, price_alerts, users, subsectors
+from app.api import realtime, watchlists, price_alerts, users, subsectors, backup as backup_api
 from app.api.analytics import router as analytics_router, alerts_router, optimizer_router, export_router
 from app.core.config import settings
 from app.core.db import engine
 from app.core.logging import configure_logging, get_logger
 from app.scheduler import shutdown as scheduler_shutdown, start as scheduler_start
+from app.services.backup import boot_restore
 from app.services.broker import get_broker
 from app.services.control import init_control_state
 
@@ -32,6 +33,8 @@ async def lifespan(app: FastAPI):
         await init_control_state()
     except Exception as exc:
         logger.error("redis_init_failed", error=str(exc))
+    # A brand-new database (expired/deleted) gets its people-created state back before we serve traffic.
+    await boot_restore()
     scheduler_start()
     yield
     logger.info("shutdown")
@@ -76,7 +79,7 @@ for r in [
     realtime.router,
     # v3 (Webull features):
     watchlists.router, price_alerts.router, users.router,
-    subsectors.router,
+    subsectors.router, backup_api.router,
 ]:
     app.include_router(r, prefix="/api")
 

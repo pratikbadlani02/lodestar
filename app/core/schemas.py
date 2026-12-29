@@ -284,6 +284,10 @@ class UserCreate(BaseModel):
     role: str = Field(default="viewer", pattern="^(admin|viewer)$")
 
 
+class PasswordReset(BaseModel):
+    password: str = Field(..., min_length=6)
+
+
 class UserRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

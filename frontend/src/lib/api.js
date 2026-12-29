@@ -183,7 +183,7 @@ export const api = {
     return request('GET', `/subsectors/${slug}${q ? `?${q}` : ''}`)
   },
   getSubsectorAiSummary: (slug) => request('GET', `/subsectors/${slug}/ai-summary`),
-  generateSubsectorAiSummary: (slug) => request('POST', `/subsectors/${slug}/ai-summary`),
+  generateSubsectorAiSummary: (slug, force = false) => request('POST', `/subsectors/${slug}/ai-summary${force ? '?force=true' : ''}`),
   getSubsectorEarnings: (slug) => request('GET', `/subsectors/${slug}/earnings`),
   getStockCard: (symbol) => request('GET', `/subsectors/stock/${encodeURIComponent(symbol)}`),
   getStockFinancials: (symbol) => request('GET', `/subsectors/stock/${encodeURIComponent(symbol)}/financials`),
