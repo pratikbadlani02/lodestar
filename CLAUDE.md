@@ -227,13 +227,21 @@ hover definition (`components/Term.jsx`).
 
 AI company snapshot (`services/ai_summary.py`, `components/SubsectorAiSummary.jsx`, migration `0012`, table `subsector_summaries`):
 a panel on each subsector page, written by Gemini with Google Search grounding from our own table of figures (market cap, valuation,
-growth, margins, momentum) for the 20 largest names. `POST /api/subsectors/{slug}/ai-summary` (any logged-in user, 10/day for
+growth, margins, momentum, revenue, profit, cash flow) for the 20 largest names. `POST /api/subsectors/{slug}/ai-summary` (any logged-in user, 10/day for
 non-admins) starts a background job and `GET` returns `{status: none|generating|ready|error, summary}`; the result is stored, shown
-with its Google searches and web sources, and flagged stale after 30 days. Needs `GEMINI_API_KEY` (optional `GEMINI_MODEL`,
-default `gemini-2.5-flash`; `GEMINI_API_BASE` overrides the endpoint). A key starting `AIza` goes to the AI Studio API; one starting
+with its Google searches and web sources, and flagged stale after 30 days. Needs `GEMINI_API_KEY`. Models: `GEMINI_MODEL`
+(default `gemini-3.5-flash-lite`) first, then `GEMINI_FALLBACK_MODEL` (default `gemma-4-31b-it`, then `gemma-4-26b-a4b-it`) when the first is
+rate-limited (429), overloaded (5xx) or unknown (404); a 400 is retried without Google Search (the page then says it ran on the
+model's own knowledge; `grounded: false`). `GEMINI_API_BASE` overrides the endpoint. A key starting `AIza` goes to the AI Studio API; one starting
 `AQ.` is a Vertex AI Express key and goes to the Vertex API first (the API must be enabled on its Google Cloud project); the
 other endpoint is the fallback. The prompt is educational only (no buy/sell calls); the parser drops companies the model invents.
 Test offline with a fake server and `GEMINI_API_BASE`; the key is only ever sent in the `x-goog-api-key` header.
+
+Revenue, net income, operating cash flow and free cash flow (last 12 months, US dollars) are columns on the subsector table:
+`subsectors.add_financials` reads them from SEC EDGAR (`sec_financials.get_financials`, `ttm`, else the last fiscal year; `fin_basis`
+says which) when a symbol's metrics load, and `get_metrics` backfills them onto older cached entries (marker `fin_ts`). Foreign
+filers that report in another currency stay blank, like P/S. The page's own cache key is versioned (`lodestar_sub_cache_v2`):
+bump it whenever the payload gains fields, or users see the old shape until their cache expires.
 
 Personal watchlists (`app/api/watchlists.py`) also gained per-symbol `items` (note, target price, tag;
 migration `0009`), `GET /watchlists/{id|all}/overview` (daily-bar performance, market cap, valuation,

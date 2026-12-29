@@ -5,6 +5,7 @@ import { api } from '../lib/api'
 import { useSymbol } from '../lib/SymbolContext'
 import { useMarket } from '../lib/MarketContext'
 import { useSymbolContextMenu } from '../components/ui/ContextMenu'
+import { StockHover } from '../components/StockCard'
 import { PageShell, PageHeader, Card, SectionHeader, Pill, Select, Button, IconButton, Alert } from '../components/ui/primitives'
 import { PnlCell, HeatRing } from '../components/ui/charts'
 import { activeCurrency } from '../components/ui/format'
@@ -167,7 +168,7 @@ export default function SentimentScanner() {
                     <HeatRing value={p.overall} size={58} stroke={6} />
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-ink-1 text-lg">{p.symbol}</span>
+                        <StockHover symbol={p.symbol}><span className="font-mono font-bold text-ink-1 text-lg">{p.symbol}</span></StockHover>
                         <span className="text-2xs text-ink-5">#{p.rank}</span>
                       </div>
                       <div className="flex items-center gap-2 mt-0.5">
@@ -209,7 +210,7 @@ export default function SentimentScanner() {
                       <tr key={p.symbol} onClick={() => open(p.symbol)} onContextMenu={(e) => ctx.onContextMenu(e, p.symbol)}
                         className="cursor-pointer hover:bg-white/[0.04] transition-colors">
                         <td className="text-right text-ink-5 font-mono">{p.rank}</td>
-                        <td className="font-mono font-semibold text-ink-1">{p.symbol}</td>
+                        <td className="font-mono font-semibold text-ink-1"><StockHover symbol={p.symbol}>{p.symbol}</StockHover></td>
                         <td className="text-right">{p.change_1d != null ? <PnlCell value={p.change_1d} /> : '—'}</td>
                         <td className="text-right">
                           <span className={`font-mono tabular font-bold ${scoreColor(p.overall)}`}>{Math.round(p.overall)}</span>

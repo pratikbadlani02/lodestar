@@ -44,6 +44,14 @@ const BREADTH = [
 
 const fmtX = (v) => (v == null ? '—' : `${Number(v).toFixed(1)}x`)
 const fmtFrac = (v) => (v == null ? '—' : `${(Number(v) * 100).toFixed(1)}%`)
+// Dollar amounts from SEC filings (last 12 months): $12.34B, -$1.20B.
+const fmtUsd = (v) => (v == null ? '—' : `${v < 0 ? '-' : ''}$${fmtBig(Math.abs(v))}`)
+const FIN_COLS = [
+  { key: 'revenue', label: 'Revenue', term: 'revenue' },
+  { key: 'net_income', label: 'Net income', term: 'earnings' },
+  { key: 'op_cf', label: 'Op cash flow', term: 'opcf' },
+  { key: 'fcf', label: 'Free cash flow', term: 'fcf' },
+]
 const fmtMetric = (m, v) => (m.kind === 'x' ? fmtX(v) : fmtFrac(v))
 const fmtShare = (v) => (v == null ? '—' : `${Math.round(v)}%`)
 const fmtPts = (v, d = 1) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(d)} pts`)
@@ -713,10 +721,10 @@ export default function Subsectors() {
 
   function exportDetail() {
     const heads = ['Symbol', 'Name', 'Price', ...PERIODS.map(([, l]) => `${l} %`), '% vs 52w high', 'Market cap',
-      ...METRICS.map((m) => m.label), 'Next earnings']
+      ...METRICS.map((m) => m.label), ...FIN_COLS.map((m) => `${m.label} (USD)`), 'Next earnings']
     const data = detail.constituents.map((r) => [
       r.symbol, r.name, r.price, ...PERIODS.map(([k]) => r[`change_${k}`]?.toFixed(2)), r.from_high?.toFixed(1),
-      r.market_cap, ...METRICS.map((m) => r[m.key]), earnings[selected]?.[r.symbol],
+      r.market_cap, ...METRICS.map((m) => r[m.key]), ...FIN_COLS.map((m) => r[m.key]), earnings[selected]?.[r.symbol],
     ])
     downloadCsv(`${detail.slug}.csv`, heads, data)
   }
@@ -779,6 +787,11 @@ export default function Subsectors() {
     ...METRICS.slice(0, 6).map((m) => ({
       key: m.key, label: m.label, term: m.term, align: 'right', mono: true, sortable: true,
       render: (r) => fmtMetric(m, r[m.key]),
+    })),
+    ...FIN_COLS.map((m) => ({
+      key: m.key, label: m.label, term: m.term, align: 'right', mono: true, sortable: true,
+      render: (r) => (r[m.key] == null ? '—'
+        : <span className={r[m.key] < 0 ? 'text-down' : ''} title={r.fin_basis === 'fy' ? 'Last fiscal year (fewer than four quarters filed)' : 'Last 12 months, from SEC filings'}>{fmtUsd(r[m.key])}</span>),
     })),
     { key: 'earn', label: 'Earnings', align: 'right', mono: true,
       render: (r) => {

@@ -68,7 +68,8 @@ class Settings(BaseSettings):
     # built-in Google Search grounding. Key from aistudio.google.com ("AIza…") or a Vertex AI Express
     # Mode key ("AQ.…", needs the Vertex AI API enabled on its project). Never logged or returned.
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"       # tried first
+    gemini_fallback_model: str = "gemma-4-31b-it"     # used when the first is rate-limited, overloaded or unavailable
     gemini_api_base: str = ""        # override the endpoint prefix (…/models); empty = try AI Studio, then Vertex
     ai_summary_daily_limit: int = 10  # generations per non-admin user per day
 

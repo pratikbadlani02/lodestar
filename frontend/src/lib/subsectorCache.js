@@ -4,7 +4,7 @@
 // cache honours it too. Payloads that are still loading (pending fundamentals) or errored are
 // never stored.
 
-const PREFIX = 'lodestar_sub_cache_v1:'
+const PREFIX = 'lodestar_sub_cache_v2:'
 const TTL_KEY = 'quant_subsector_cache_ttl'
 
 export const TTL_OPTIONS = [

@@ -47,6 +47,7 @@ _LOOKBACK = {"1w": 5, "1m": 21, "3m": 63}   # trading days
 METRIC_KEYS = (
     "pe", "fwd_pe", "ps", "ev_ebitda",
     "rev_growth", "eps_growth", "gross_margin", "op_margin",
+    "revenue", "net_income", "op_cf", "fcf",     # last-12-month dollars, from SEC filings (see add_financials)
 )
 MULTIPLES = {"pe", "fwd_pe", "ps", "ev_ebitda"}
 
@@ -237,6 +238,49 @@ async def ev_ebitda_from_sec(sym: str, profile: dict[str, Any]) -> float | None:
     return ev / ebitda if ebitda and ebitda > 0 else None
 
 
+FIN_KEYS = ("revenue", "net_income", "op_cf", "fcf")
+
+
+async def add_financials(sym: str, metrics: dict[str, Any]) -> dict[str, Any]:
+    """Fill revenue, net income, operating cash flow and free cash flow (US dollars) from SEC filings.
+
+    Uses the trailing twelve months, or the last fiscal year when fewer than four quarters are tagged
+    (``fin_basis`` says which). Companies that report in another currency stay blank, like P/S. Sets
+    ``fin_ts`` either way so a name with no filings is not retried on every request.
+    """
+    out = {**metrics, "fin_ts": time.time(), "fin_basis": None, **{k: None for k in FIN_KEYS}}
+    if metrics.get("reporting_currency") is not None:
+        return out
+    try:
+        fin = await sec_financials.get_financials(sym, allow_yahoo=False)
+    except Exception as e:  # noqa: BLE001 — financials are a bonus; never lose the row
+        logger.warning("subsector_financials_failed", symbol=sym, error=str(e))
+        return {**metrics, **{k: metrics.get(k) for k in FIN_KEYS}}        # transient: leave unset, retry later
+    if not fin or fin.get("source") != "SEC EDGAR":
+        return out
+    ttm, annual = fin.get("ttm") or {}, (fin.get("annual") or [{}])[0]
+    for basis, src in (("ttm", ttm), ("fy", annual)):
+        vals = {k: _num(src.get(k)) for k in FIN_KEYS}
+        if vals["revenue"] is not None or vals["net_income"] is not None:
+            out.update(vals)
+            out["fin_basis"] = basis
+            break
+    return out
+
+
+async def _enrich(sym: str, metrics: dict[str, Any]) -> dict[str, Any]:
+    """Backfill the financial fields onto a metrics entry cached before they existed (keeps its ``_ts``)."""
+    async with _fetch_sem:
+        enriched = await add_financials(sym, metrics)
+    if "fin_ts" in enriched:
+        try:
+            r = await get_redis()
+            await r.set(f"sub:metrics:v4:{sym}", json.dumps(enriched), ex=STORE_TTL)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("subsector_metrics_cache_write_failed", error=str(e))
+    return enriched
+
+
 _inflight: dict[str, asyncio.Task] = {}
 _fetch_sem = asyncio.Semaphore(6)
 
@@ -256,6 +300,8 @@ async def _load_metrics(sym: str) -> dict[str, Any] | None:
         except Exception as e:  # noqa: BLE001 — a missing multiple must never lose the rest of the row
             logger.warning("subsector_ev_ebitda_failed", symbol=sym, error=str(e))
     has_data = metrics["market_cap"] is not None or metrics["pe"] is not None
+    if has_data:
+        metrics = await add_financials(sym, metrics)
     try:
         r = await get_redis()
         await r.set(f"sub:metrics:v4:{sym}", json.dumps(metrics),
@@ -272,6 +318,16 @@ def _start(sym: str) -> asyncio.Task:
         task = asyncio.create_task(_load_metrics(sym))
         _inflight[sym] = task
         task.add_done_callback(lambda t, s=sym: _inflight.pop(s, None) if _inflight.get(s) is t else None)
+    return task
+
+
+def _start_enrich(sym: str, metrics: dict[str, Any]) -> asyncio.Task:
+    key = f"enrich:{sym}"
+    task = _inflight.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(_enrich(sym, metrics))
+        _inflight[key] = task
+        task.add_done_callback(lambda t, k=key: _inflight.pop(k, None) if _inflight.get(k) is t else None)
     return task
 
 
@@ -299,9 +355,13 @@ async def get_metrics(
         logger.warning("subsector_metrics_cache_read_failed", error=str(e))
         todo = syms
 
+    # Entries cached before the financial fields existed: backfill them (SEC only, no provider refetch).
+    backfill = [s for s in syms if s not in todo and (result.get(s) or {}).get("market_cap") is not None
+                and "fin_ts" not in result[s]]
     pending = 0
-    if todo:
-        tasks = {s: _start(s) for s in todo}
+    tasks: dict[str, asyncio.Task] = {s: _start(s) for s in todo}
+    tasks.update({s: _start_enrich(s, result[s]) for s in backfill})
+    if tasks:
         done, not_done = await asyncio.wait(tasks.values(), timeout=budget_s)
         pending = len(not_done)
         for s, t in tasks.items():
@@ -331,6 +391,7 @@ def build_rows(symbols: list[str], perf: dict[str, dict], metrics: dict[str, dic
             "market_cap": m.get("market_cap"),
             "reporting_currency": m.get("reporting_currency"),
             **{k: m.get(k) for k in METRIC_KEYS},
+            "fin_basis": m.get("fin_basis"),
         })
     return rows
 

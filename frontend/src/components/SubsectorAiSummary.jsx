@@ -117,7 +117,7 @@ export default function SubsectorAiSummary({ slug, name }) {
         <button className="flex items-center gap-2 min-w-0 text-left" onClick={() => setOpen((o) => !o)}>
           <Sparkles size={15} className="text-accent shrink-0" />
           <span className="font-display font-semibold text-ink-1 text-sm truncate">AI company snapshot{name ? ` · ${name}` : ''}</span>
-          <Pill variant="neutral">AI · Google Search</Pill>
+          <Pill variant="neutral">{sum && sum.grounded === false ? 'AI · no live search' : 'AI · Google Search'}</Pill>
           {open ? <ChevronUp size={14} className="text-ink-4" /> : <ChevronDown size={14} className="text-ink-4" />}
         </button>
         {sum && !generating && (
@@ -215,7 +215,7 @@ export default function SubsectorAiSummary({ slug, name }) {
               )}
 
               <p className="text-2xs text-ink-5 mt-3 leading-relaxed">
-                AI-generated from our market data and Google Search{sum.model ? ` (${sum.model})` : ''}
+                AI-generated from our market data and {sum.grounded === false ? 'the model’s own knowledge (live search was unavailable)' : 'Google Search'}{sum.model ? ` (${sum.model})` : ''}
                 {sum.generated_at ? `, ${ago(sum.generated_at)}` : ''}
                 {sum.covered && sum.total > sum.covered ? ` · covers the ${sum.covered} largest of ${sum.total} names` : ''}.
                 It can be wrong or out of date — check the sources. Educational, not investment advice.

@@ -80,7 +80,8 @@ def _cap(v: Any) -> str:
 def _facts_line(r: dict) -> str:
     return (f"{r['symbol']} | {r.get('name') or r['symbol']} | mkt cap {_cap(r.get('market_cap'))} | "
             f"P/E {_fmt(r.get('pe'))} | fwd P/E {_fmt(r.get('fwd_pe'))} | P/S {_fmt(r.get('ps'))} | "
-            f"EV/EBITDA {_fmt(r.get('ev_ebitda'))} | rev growth {_fmt(_pct(r.get('rev_growth')), '%')} | "
+            f"EV/EBITDA {_fmt(r.get('ev_ebitda'))} | revenue {_cap(r.get('revenue'))} | net income {_cap(r.get('net_income'))} | "
+            f"op cash flow {_cap(r.get('op_cf'))} | free cash flow {_cap(r.get('fcf'))} (last 12 months) | rev growth {_fmt(_pct(r.get('rev_growth')), '%')} | "
             f"op margin {_fmt(_pct(r.get('op_margin')), '%')} | 1M {_fmt(r.get('change_1m'), '%')} | "
             f"3M {_fmt(r.get('change_3m'), '%')} | YTD {_fmt(r.get('change_ytd'), '%')}")
 
@@ -145,8 +146,9 @@ def _targets() -> list[tuple[str, str]]:
 
 
 def _models() -> list[str]:
+    """Primary model first, then the fallback(s). Gemma is a second, separately rate-limited pool."""
     seen: dict[str, None] = {}
-    for m in (settings.gemini_model, "gemini-2.5-flash", "gemini-flash-latest"):
+    for m in (settings.gemini_model, settings.gemini_fallback_model, "gemma-4-26b-a4b-it"):
         if m:
             seen[m] = None
     return list(seen)
@@ -167,35 +169,61 @@ class GeminiError(Exception):
     pass
 
 
-async def _call_gemini(prompt: str) -> dict[str, Any]:
-    """Returns {"text", "sources", "queries", "model"}. Raises GeminiError with a short, key-free reason."""
-    body = {
-        "systemInstruction": {"parts": [{"text": "You write careful, factual, educational research briefings. Output valid JSON only."}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "tools": [{"google_search": {}}],
-        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 24000},
+_PREAMBLE = "You write careful, factual, educational research briefings. Output valid JSON only.\n\n"
+_NO_SEARCH_NOTE = ("\n\nNote: live web search is unavailable for this request. Use only what you reliably know, "
+                   "say \"not confirmed\" when unsure, and do not present anything as current news.")
+
+
+def _body(prompt: str, grounded: bool) -> dict[str, Any]:
+    # The system text rides in the prompt itself: not every model on this API accepts systemInstruction.
+    body: dict[str, Any] = {
+        "contents": [{"role": "user", "parts": [{"text": _PREAMBLE + prompt + ("" if grounded else _NO_SEARCH_NOTE)}]}],
+        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 16000},
     }
+    if grounded:
+        body["tools"] = [{"google_search": {}}]
+    return body
+
+
+async def _call_gemini(prompt: str) -> dict[str, Any]:
+    """Returns {"text", "sources", "queries", "model", "grounded"}. Raises GeminiError with a short, key-free reason.
+
+    Order: for each endpoint, each model in turn (Gemini 3.5 Flash-Lite, then Gemma 4). A model is skipped on
+    404 / 429 / 5xx; a 400 is retried once without Google Search (a model that can't do grounding still
+    writes the briefing, from its own knowledge, and the page says so). 401/403 means the key or project
+    is the problem, so other models are not tried on that endpoint.
+    """
     headers = {"x-goog-api-key": settings.gemini_api_key, "Content-Type": "application/json"}
     problems: list[str] = []
+    rate_limited = False
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
         for label, prefix in _targets():
+            stop_endpoint = False
             for model in _models():
-                try:
-                    resp = await client.post(f"{prefix}/{model}:generateContent", headers=headers, json=body)
-                except httpx.HTTPError as e:
-                    problems.append(f"{label}: {type(e).__name__}")
-                    break                                   # endpoint unreachable: next endpoint
-                if resp.status_code == 200:
-                    parsed = _read_response(resp.json())
-                    if parsed:
-                        return {**parsed, "model": model}
-                    problems.append(f"{label}/{model}: empty answer")
-                    continue
-                if resp.status_code == 429:
-                    raise GeminiError("Gemini's rate limit was hit; try again in a minute.")
-                problems.append(f"{label}/{model}: {resp.status_code} {_err_text(resp)}")
-                if resp.status_code != 404:
-                    break                                   # auth / permission: other models won't differ
+                for grounded in (True, False):
+                    try:
+                        resp = await client.post(f"{prefix}/{model}:generateContent", headers=headers,
+                                                 json=_body(prompt, grounded))
+                    except httpx.HTTPError as e:
+                        problems.append(f"{label}: {type(e).__name__}")
+                        stop_endpoint = True
+                        break
+                    if resp.status_code == 200:
+                        parsed = _read_response(resp.json())
+                        if parsed:
+                            return {**parsed, "model": model, "grounded": grounded}
+                        problems.append(f"{label}/{model}: empty answer")
+                        break
+                    problems.append(f"{label}/{model}: {resp.status_code} {_err_text(resp)}")
+                    if resp.status_code == 400 and grounded:
+                        continue                                  # retry the same model without Google Search
+                    rate_limited = rate_limited or resp.status_code == 429
+                    stop_endpoint = resp.status_code in (401, 403)
+                    break
+                if stop_endpoint:
+                    break
+    if rate_limited and not any(" 401 " in p or " 403 " in p for p in problems):
+        raise GeminiError("Gemini's rate limit was hit; try again in a minute.")
     raise GeminiError("; ".join(dict.fromkeys(problems))[:600] or "no response from Gemini")
 
 
@@ -204,7 +232,9 @@ def _read_response(data: dict) -> dict[str, Any] | None:
     if not cands:
         return None
     cand = cands[0]
-    text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts", []) if isinstance(p, dict))
+    # Skip "thought" parts (some models return their reasoning alongside the answer).
+    text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts", [])
+                   if isinstance(p, dict) and not p.get("thought"))
     if not text.strip():
         return None
     gm = cand.get("groundingMetadata") or {}
@@ -361,6 +391,7 @@ async def generate(slug: str, user: str) -> None:
         payload = {
             **parsed,
             "covered": len(parsed["companies"]), "total": len(rows),
+            "grounded": result["grounded"],
             "sources": result["sources"],
             "searches": [{"q": q, "url": f"https://www.google.com/search?q={quote_plus(q)}"} for q in result["queries"]],
         }
