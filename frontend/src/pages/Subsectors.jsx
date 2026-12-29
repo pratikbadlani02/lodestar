@@ -10,6 +10,7 @@ import {
 import EmptyState from '../components/ui/EmptyState'
 import StockLookup from '../components/StockLookup'
 import { StockHover } from '../components/StockCard'
+import SubsectorAiSummary from '../components/SubsectorAiSummary'
 import { SubsectorInfoProvider, SubsectorHover, SectorHover, SubsectorAbout } from '../components/SubsectorInfo'
 import { useSymbolContextMenu } from '../components/ui/ContextMenu'
 import { useSymbol } from '../lib/SymbolContext'
@@ -940,6 +941,7 @@ export default function Subsectors() {
               )}
             </div>
             <SubsectorAbout slug={selected} />
+            <SubsectorAiSummary slug={selected} name={detail?.name} />
             <DataTable
               columns={detailCols}
               rows={sortedRows}

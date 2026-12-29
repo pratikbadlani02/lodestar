@@ -348,6 +348,16 @@ class SubsectorSymbol(Base):
     subsector: Mapped["Subsector"] = relationship(back_populates="members")
 
 
+class SubsectorSummary(Base):
+    """AI-written company snapshot for a subsector (one row per slug, replaced on refresh)."""
+    __tablename__ = "subsector_summaries"
+    slug:         Mapped[str]       = mapped_column(String(80), primary_key=True)
+    payload:      Mapped[str]       = mapped_column(Text, nullable=False)       # JSON: overview, companies, sources…
+    model:        Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    generated_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    generated_at: Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 # ═══ PRICE ALERTS ════════════════════════════════════════════════════════════
 class PriceAlert(Base):
     __tablename__ = "price_alerts"

@@ -57,6 +57,8 @@ services:
         sync: false        # free key from finnhub.io (analyst/insider/earnings fallback)
       - key: FMP_API_KEY
         sync: false        # free key from financialmodelingprep.com (analyst price targets)
+      - key: GEMINI_API_KEY
+        sync: false        # AI company snapshot on subsector pages (Gemini + Google Search grounding)
       - key: TRADING_ENABLED
         value: "false"     # flip to true after first successful deploy
       - key: STRATEGIES_ENABLED

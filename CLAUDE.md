@@ -225,6 +225,16 @@ comparison rows, sector tabs; generic `components/HoverCard.jsx`, also used for 
 (`lib/learnGlossary.js`): give a `DataTable` column, `Stat` or `SectionHeader` a `term="<glossary id>"` to get the dotted
 hover definition (`components/Term.jsx`).
 
+AI company snapshot (`services/ai_summary.py`, `components/SubsectorAiSummary.jsx`, migration `0012`, table `subsector_summaries`):
+a panel on each subsector page, written by Gemini with Google Search grounding from our own table of figures (market cap, valuation,
+growth, margins, momentum) for the 20 largest names. `POST /api/subsectors/{slug}/ai-summary` (any logged-in user, 10/day for
+non-admins) starts a background job and `GET` returns `{status: none|generating|ready|error, summary}`; the result is stored, shown
+with its Google searches and web sources, and flagged stale after 30 days. Needs `GEMINI_API_KEY` (optional `GEMINI_MODEL`,
+default `gemini-2.5-flash`; `GEMINI_API_BASE` overrides the endpoint). A key starting `AIza` goes to the AI Studio API; one starting
+`AQ.` is a Vertex AI Express key and goes to the Vertex API first (the API must be enabled on its Google Cloud project); the
+other endpoint is the fallback. The prompt is educational only (no buy/sell calls); the parser drops companies the model invents.
+Test offline with a fake server and `GEMINI_API_BASE`; the key is only ever sent in the `x-goog-api-key` header.
+
 Personal watchlists (`app/api/watchlists.py`) also gained per-symbol `items` (note, target price, tag;
 migration `0009`), `GET /watchlists/{id|all}/overview` (daily-bar performance, market cap, valuation,
 sparkline, subsector links) and `GET /watchlists/all/quotes` for the combined "All lists" view.

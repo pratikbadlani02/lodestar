@@ -1,0 +1,382 @@
+"""AI company snapshot for a subsector page.
+
+One Gemini call per subsector, grounded with Google Search (the Gemini API's built-in tool), so it sees
+the companies together and can compare them. We hand it the numbers we already hold (market cap,
+valuation, growth, margins, price momentum); it adds what each business does and why it is different,
+using current web information, and returns JSON the page renders as cards.
+
+Generation is a background job (like the sentiment scanner): the POST starts it, the page polls GET.
+The finished snapshot is stored in `subsector_summaries` (one row per slug) so it survives restarts and
+costs nothing to show again; a user presses Refresh to regenerate it.
+
+Educational only: the prompt forbids buy/sell calls and price targets. Nothing here raises to the
+caller except `Refused` (limits / not configured); upstream failures become an `error` state.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import quote_plus
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+from app.core.config import settings
+from app.core.db import AsyncSessionLocal
+from app.core.logging import get_logger
+from app.core.models import Subsector, SubsectorSummary
+from app.services import subsectors as svc
+from app.services.control import get_redis
+from app.services.subsector_blurbs import info_for
+
+logger = get_logger(__name__)
+
+MAX_COMPANIES = 20           # most names written up per subsector (largest by market cap)
+STATE_TTL = 300              # a "generating" marker lives this long if the job dies
+ERROR_TTL = 600
+STALE_AFTER_DAYS = 30
+HTTP_TIMEOUT = 150.0
+STUDIO = "https://generativelanguage.googleapis.com/v1beta/models"
+VERTEX = "https://aiplatform.googleapis.com/v1/publishers/google/models"
+
+
+class Refused(Exception):
+    """The request can't start (not configured, daily limit, bad slug). Message is user-safe."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def enabled() -> bool:
+    return bool(settings.gemini_api_key)
+
+
+# ── Prompt ────────────────────────────────────────────────────────
+def _fmt(v: Any, suffix: str = "", digits: int = 1) -> str:
+    if v is None:
+        return "n/a"
+    try:
+        return f"{float(v):.{digits}f}{suffix}"
+    except (TypeError, ValueError):
+        return "n/a"
+
+
+def _cap(v: Any) -> str:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return "n/a"
+    for div, unit in ((1e12, "T"), (1e9, "B"), (1e6, "M")):
+        if abs(x) >= div:
+            return f"${x / div:.1f}{unit}"
+    return f"${x:,.0f}"
+
+
+def _facts_line(r: dict) -> str:
+    return (f"{r['symbol']} | {r.get('name') or r['symbol']} | mkt cap {_cap(r.get('market_cap'))} | "
+            f"P/E {_fmt(r.get('pe'))} | fwd P/E {_fmt(r.get('fwd_pe'))} | P/S {_fmt(r.get('ps'))} | "
+            f"EV/EBITDA {_fmt(r.get('ev_ebitda'))} | rev growth {_fmt(_pct(r.get('rev_growth')), '%')} | "
+            f"op margin {_fmt(_pct(r.get('op_margin')), '%')} | 1M {_fmt(r.get('change_1m'), '%')} | "
+            f"3M {_fmt(r.get('change_3m'), '%')} | YTD {_fmt(r.get('change_ytd'), '%')}")
+
+
+def _pct(v: Any) -> float | None:
+    """Growth and margin fields are fractions (0.12 = 12%); show them as percentages."""
+    try:
+        return None if v is None else float(v) * 100
+    except (TypeError, ValueError):
+        return None
+
+
+def build_prompt(sub_name: str, sector_name: str, slug: str, rows: list[dict], total: int) -> str:
+    info = info_for(slug) or {}
+    context = " ".join(x for x in (info.get("what"), info.get("drivers")) if x)
+    table = "\n".join(_facts_line(r) for r in rows)
+    symbols = ", ".join(r["symbol"] for r in rows)
+    return f"""You are an equity research assistant writing a plain-English briefing for a retail investor who is learning.
+
+Subsector: {sub_name} (sector: {sector_name}). {context}
+
+Companies to cover ({len(rows)} of the {total} tracked, largest by market cap). Figures are from our own data feed; "n/a" means missing, never zero:
+{table}
+
+Use Google Search to check what each company actually does today and what sets it apart (recent products, segments, moat, strategy, notable risks). Prefer recent, reputable sources. If you cannot confirm something, say so rather than guess. Do not invent numbers: when you cite a figure, it must come from the table above or a source you found.
+
+Write for a beginner: short sentences, define jargon in passing. This is education, NOT advice: no buy/sell/hold calls, no price targets, no predictions of returns.
+
+Return ONLY one JSON object (no markdown fences, no commentary) with exactly this shape:
+{{
+  "overview": "3-4 sentences: what this subsector is, what drives it, and how the companies differ",
+  "companies": [
+    {{
+      "symbol": "one of: {symbols}",
+      "unique_proposition": "1-2 sentences: what it does and what makes it different from the others here",
+      "strengths": ["2-3 short points"],
+      "risks": ["2-3 short points"],
+      "vs_peers": "1 sentence using the figures above (e.g. richer or cheaper valuation than the group, faster or slower growth)",
+      "bull_case": "1 sentence",
+      "bear_case": "1 sentence",
+      "suits": "who this kind of stock tends to suit, e.g. growth, income, turnaround, defensive, speculative"
+    }}
+  ],
+  "compare_tips": ["3-4 bullets: how to compare these companies and what to look at first"],
+  "watch": ["2-3 bullets: current themes or events worth following for this subsector"]
+}}
+Include every company listed, in the same order."""
+
+
+# ── Gemini call ───────────────────────────────────────────────────
+def _targets() -> list[tuple[str, str]]:
+    """(label, url-prefix) endpoints to try, best guess first.
+
+    AI Studio keys start "AIza…" and use the generativelanguage API; Vertex AI Express keys start
+    "AQ." and use the aiplatform API. We try the likelier one first and fall back to the other.
+    """
+    if settings.gemini_api_base:
+        return [("custom", settings.gemini_api_base.rstrip("/"))]
+    order = [("vertex", VERTEX), ("studio", STUDIO)] if settings.gemini_api_key.startswith("AQ.") \
+        else [("studio", STUDIO), ("vertex", VERTEX)]
+    return order
+
+
+def _models() -> list[str]:
+    seen: dict[str, None] = {}
+    for m in (settings.gemini_model, "gemini-2.5-flash", "gemini-flash-latest"):
+        if m:
+            seen[m] = None
+    return list(seen)
+
+
+def _err_text(resp: httpx.Response) -> str:
+    try:
+        msg = resp.json().get("error", {}).get("message")
+    except Exception:  # noqa: BLE001 — an HTML error page (e.g. a network filter) is not JSON
+        msg = None
+    if not msg:
+        ctype = resp.headers.get("content-type", "")
+        msg = "blocked by a proxy or filter (non-JSON response)" if "html" in ctype else (resp.text or "")[:200]
+    return " ".join(str(msg).split())[:240]
+
+
+class GeminiError(Exception):
+    pass
+
+
+async def _call_gemini(prompt: str) -> dict[str, Any]:
+    """Returns {"text", "sources", "queries", "model"}. Raises GeminiError with a short, key-free reason."""
+    body = {
+        "systemInstruction": {"parts": [{"text": "You write careful, factual, educational research briefings. Output valid JSON only."}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "tools": [{"google_search": {}}],
+        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 24000},
+    }
+    headers = {"x-goog-api-key": settings.gemini_api_key, "Content-Type": "application/json"}
+    problems: list[str] = []
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+        for label, prefix in _targets():
+            for model in _models():
+                try:
+                    resp = await client.post(f"{prefix}/{model}:generateContent", headers=headers, json=body)
+                except httpx.HTTPError as e:
+                    problems.append(f"{label}: {type(e).__name__}")
+                    break                                   # endpoint unreachable: next endpoint
+                if resp.status_code == 200:
+                    parsed = _read_response(resp.json())
+                    if parsed:
+                        return {**parsed, "model": model}
+                    problems.append(f"{label}/{model}: empty answer")
+                    continue
+                if resp.status_code == 429:
+                    raise GeminiError("Gemini's rate limit was hit; try again in a minute.")
+                problems.append(f"{label}/{model}: {resp.status_code} {_err_text(resp)}")
+                if resp.status_code != 404:
+                    break                                   # auth / permission: other models won't differ
+    raise GeminiError("; ".join(dict.fromkeys(problems))[:600] or "no response from Gemini")
+
+
+def _read_response(data: dict) -> dict[str, Any] | None:
+    cands = data.get("candidates") or []
+    if not cands:
+        return None
+    cand = cands[0]
+    text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts", []) if isinstance(p, dict))
+    if not text.strip():
+        return None
+    gm = cand.get("groundingMetadata") or {}
+    sources: dict[str, dict] = {}
+    for ch in gm.get("groundingChunks") or []:
+        web = ch.get("web") or {}
+        if web.get("uri"):
+            sources.setdefault(web["uri"], {"url": web["uri"], "title": (web.get("title") or "")[:120]})
+    queries = [q for q in (gm.get("webSearchQueries") or []) if isinstance(q, str)][:8]
+    return {"text": text, "sources": list(sources.values())[:15], "queries": queries}
+
+
+# ── Parse / validate ──────────────────────────────────────────────
+def _s(v: Any, limit: int = 600) -> str:
+    return " ".join(str(v).split())[:limit] if v not in (None, "") else ""
+
+
+def _list(v: Any, n: int = 4, limit: int = 240) -> list[str]:
+    items = v if isinstance(v, list) else ([v] if v else [])
+    return [t for t in (_s(i, limit) for i in items) if t][:n]
+
+
+def parse_summary(text: str, allowed: dict[str, str]) -> dict[str, Any]:
+    """Pull the JSON object out of the model's answer and keep only what we render.
+
+    ``allowed`` maps each covered symbol to its name; companies the model made up are dropped.
+    """
+    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.I)
+    start, end = t.find("{"), t.rfind("}")
+    if start < 0 or end <= start:
+        raise GeminiError("the model did not return JSON")
+    try:
+        raw = json.loads(t[start:end + 1])
+    except json.JSONDecodeError as e:
+        raise GeminiError(f"the model returned malformed JSON ({e.msg})") from None
+    companies, seen = [], set()
+    for c in raw.get("companies") or []:
+        sym = _s(c.get("symbol"), 20).upper() if isinstance(c, dict) else ""
+        if sym not in allowed or sym in seen:
+            continue
+        seen.add(sym)
+        companies.append({
+            "symbol": sym, "name": allowed[sym],
+            "unique_proposition": _s(c.get("unique_proposition")),
+            "strengths": _list(c.get("strengths"), 3), "risks": _list(c.get("risks"), 3),
+            "vs_peers": _s(c.get("vs_peers")), "bull_case": _s(c.get("bull_case")),
+            "bear_case": _s(c.get("bear_case")), "suits": _s(c.get("suits"), 120),
+        })
+    if not companies:
+        raise GeminiError("the model's answer had no usable company entries")
+    return {
+        "overview": _s(raw.get("overview"), 1200),
+        "companies": companies,
+        "compare_tips": _list(raw.get("compare_tips"), 5, 300),
+        "watch": _list(raw.get("watch"), 4, 300),
+    }
+
+
+# ── State, limits and storage ─────────────────────────────────────
+def _state_key(slug: str) -> str:
+    return f"aisum:state:{slug}"
+
+
+async def _stored(slug: str) -> dict[str, Any] | None:
+    async with AsyncSessionLocal() as db:
+        row = await db.get(SubsectorSummary, slug)
+    if not row:
+        return None
+    data = json.loads(row.payload)
+    gen = row.generated_at
+    age_days = (datetime.now(timezone.utc) - gen).days if gen else None
+    return {**data, "model": row.model, "generated_by": row.generated_by,
+            "generated_at": gen.isoformat() if gen else None,
+            "stale": bool(age_days is not None and age_days >= STALE_AFTER_DAYS)}
+
+
+async def status(slug: str) -> dict[str, Any]:
+    out: dict[str, Any] = {"slug": slug, "enabled": enabled(), "status": "none", "summary": await _stored(slug)}
+    if out["summary"]:
+        out["status"] = "ready"
+    try:
+        r = await get_redis()
+        raw = await r.get(_state_key(slug))
+        if raw:
+            st = json.loads(raw)
+            if st.get("status") == "generating":
+                out["status"] = "generating"
+            elif st.get("status") == "error":
+                out["error"] = st.get("error")
+                out["status"] = "error" if not out["summary"] else "ready"
+    except Exception as e:  # noqa: BLE001 — Redis down: report what is stored
+        logger.warning("ai_summary_state_read_failed", error=str(e))
+    return out
+
+
+async def _consume_quota(user: str) -> None:
+    limit = settings.ai_summary_daily_limit
+    r = await get_redis()
+    key = f"aisum:quota:{user}:{datetime.now(timezone.utc):%Y%m%d}"
+    used = await r.incr(key)
+    if used == 1:
+        await r.expire(key, 60 * 60 * 26)
+    if used > limit:
+        await r.decr(key)
+        raise Refused(f"Daily limit of {limit} AI snapshots reached; try again tomorrow.", 429)
+
+
+async def start(slug: str, user: str, is_admin: bool) -> dict[str, Any]:
+    """Begin generating (or refreshing) a snapshot in the background."""
+    if not enabled():
+        raise Refused("AI snapshots are not configured on this server (no GEMINI_API_KEY).", 503)
+    async with AsyncSessionLocal() as db:
+        known = (await db.execute(select(Subsector.id).where(Subsector.slug == slug))).first()
+    if not known:
+        raise Refused("Unknown subsector.", 404)
+    r = await get_redis()
+    locked = await r.set(_state_key(slug), json.dumps({"status": "generating", "by": user, "at": time.time()}),
+                         ex=STATE_TTL, nx=True)
+    if locked:
+        if not is_admin:
+            try:
+                await _consume_quota(user)
+            except Refused:
+                await r.delete(_state_key(slug))
+                raise
+        from app.tasks import dispatch  # lazy: avoid a circular import at module load
+        dispatch(generate(slug, user))
+    return await status(slug)
+
+
+async def generate(slug: str, user: str) -> None:
+    """Background job: gather data, call Gemini, validate, store."""
+    r = await get_redis()
+    try:
+        async with AsyncSessionLocal() as db:
+            sub = (await db.execute(
+                select(Subsector).where(Subsector.slug == slug)
+                .options(selectinload(Subsector.members), selectinload(Subsector.sector))
+            )).scalars().first()
+            if not sub:
+                raise GeminiError("unknown subsector")
+            syms = [m.symbol for m in sub.members]
+            name, sector_name = sub.name, sub.sector.name
+        perf, _err = await svc.get_performance(syms, max_age=svc.DEFAULT_MAX_AGE)
+        metrics, _pending = await svc.get_metrics(syms)
+        rows = svc.build_rows(syms, perf, metrics)
+        rows.sort(key=lambda x: x.get("market_cap") or 0, reverse=True)
+        covered = rows[:MAX_COMPANIES]
+        if not covered:
+            raise GeminiError("this subsector has no companies yet")
+
+        result = await _call_gemini(build_prompt(name, sector_name, slug, covered, len(rows)))
+        parsed = parse_summary(result["text"], {x["symbol"]: x.get("name") or x["symbol"] for x in covered})
+        payload = {
+            **parsed,
+            "covered": len(parsed["companies"]), "total": len(rows),
+            "sources": result["sources"],
+            "searches": [{"q": q, "url": f"https://www.google.com/search?q={quote_plus(q)}"} for q in result["queries"]],
+        }
+        async with AsyncSessionLocal() as db:
+            row = await db.get(SubsectorSummary, slug)
+            if row:
+                row.payload, row.model, row.generated_by = json.dumps(payload), result["model"], user
+                row.generated_at = datetime.now(timezone.utc)
+            else:
+                db.add(SubsectorSummary(slug=slug, payload=json.dumps(payload), model=result["model"], generated_by=user))
+            await db.commit()
+        await r.delete(_state_key(slug))
+        logger.info("ai_summary_done", slug=slug, companies=len(parsed["companies"]), model=result["model"])
+    except Exception as e:  # noqa: BLE001 — surface a short, key-free reason to the page
+        msg = str(e) if isinstance(e, GeminiError) else f"unexpected error ({type(e).__name__})"
+        if settings.gemini_api_key:
+            msg = msg.replace(settings.gemini_api_key, "[key]")
+        logger.error("ai_summary_failed", slug=slug, error=msg)
+        await r.set(_state_key(slug), json.dumps({"status": "error", "error": msg}), ex=ERROR_TTL)

@@ -21,7 +21,7 @@ from app.core.security import get_current_user, require_admin
 from app.services import subsectors as svc
 from app.services.audit import audit
 from app.services import fundamentals as fund
-from app.services import sec_financials, stock_card
+from app.services import ai_summary, sec_financials, stock_card
 from app.services.classify import classify
 from app.services.subsector_blurbs import SECTORS as SECTOR_BLURBS, info_for
 from app.services.subsector_taxonomy import SYMBOL_NAMES, default_symbols
@@ -327,6 +327,43 @@ async def get_subsector(
         "removed_defaults": sorted(defaults - set(syms)),
         **_feed_meta(perf_error, pending, svc.oldest_ts(perf, metrics), max_age),
     }
+
+
+# ── AI company snapshot (Gemini + Google Search grounding) ───────
+async def _is_admin(user: str) -> bool:
+    try:
+        await require_admin(user)
+        return True
+    except HTTPException:
+        return False
+
+
+@router.get("/{slug}/ai-summary")
+async def get_ai_summary(
+    slug: str,
+    db: AsyncSession = Depends(get_db),
+    _user: str = Depends(get_current_user),
+) -> dict:
+    """The stored AI snapshot for a subsector, plus the generation state (none | generating | ready | error)."""
+    await _load_subsector(db, slug)
+    return await ai_summary.status(slug)
+
+
+@router.post("/{slug}/ai-summary", status_code=202)
+async def generate_ai_summary(
+    slug: str,
+    db: AsyncSession = Depends(get_db),
+    user: str = Depends(get_current_user),
+) -> dict:
+    """Start (or refresh) the snapshot in the background; poll GET for the result.
+    Any logged-in user may; non-admins are capped per day (`AI_SUMMARY_DAILY_LIMIT`)."""
+    await _load_subsector(db, slug)
+    try:
+        out = await ai_summary.start(slug, user, await _is_admin(user))
+    except ai_summary.Refused as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    await audit(db, user, "subsector.ai_summary", resource=slug, details={})
+    return out
 
 
 @router.get("/{slug}/earnings")

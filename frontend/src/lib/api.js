@@ -182,6 +182,8 @@ export const api = {
     const q = p.toString()
     return request('GET', `/subsectors/${slug}${q ? `?${q}` : ''}`)
   },
+  getSubsectorAiSummary: (slug) => request('GET', `/subsectors/${slug}/ai-summary`),
+  generateSubsectorAiSummary: (slug) => request('POST', `/subsectors/${slug}/ai-summary`),
   getSubsectorEarnings: (slug) => request('GET', `/subsectors/${slug}/earnings`),
   getStockCard: (symbol) => request('GET', `/subsectors/stock/${encodeURIComponent(symbol)}`),
   getStockFinancials: (symbol) => request('GET', `/subsectors/stock/${encodeURIComponent(symbol)}/financials`),

@@ -64,6 +64,14 @@ class Settings(BaseSettings):
     # blocked (Finnhub's price-target endpoint is premium). Free key at financialmodelingprep.com.
     fmp_api_key: str = ""
 
+    # Google Gemini (optional): writes the AI company snapshot on a subsector page, using Gemini's
+    # built-in Google Search grounding. Key from aistudio.google.com ("AIza…") or a Vertex AI Express
+    # Mode key ("AQ.…", needs the Vertex AI API enabled on its project). Never logged or returned.
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_api_base: str = ""        # override the endpoint prefix (…/models); empty = try AI Studio, then Vertex
+    ai_summary_daily_limit: int = 10  # generations per non-admin user per day
+
     # SEC EDGAR (no key needed) supplies company financials where Yahoo is blocked. The SEC asks
     # automated clients to identify themselves; set this to "YourApp you@example.com" if requests
     # start getting 403s. Never put a secret here — it is sent as a header.
