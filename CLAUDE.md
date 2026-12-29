@@ -232,9 +232,11 @@ non-admins) starts a background job and `GET` returns `{status: none|generating|
 with its Google searches and web sources, and flagged stale after 30 days. Needs `GEMINI_API_KEY`. Models: `GEMINI_MODEL`
 (default `gemini-3.5-flash-lite`) first, then `GEMINI_FALLBACK_MODEL` (default `gemma-4-31b-it`, then `gemma-4-26b-a4b-it`) when the first is
 rate-limited (429), overloaded (5xx) or unknown (404); a 400 is retried without Google Search (the page then says it ran on the
-model's own knowledge; `grounded: false`). `GEMINI_API_BASE` overrides the endpoint. A key starting `AIza` goes to the AI Studio API; one starting
-`AQ.` is a Vertex AI Express key and goes to the Vertex API first (the API must be enabled on its Google Cloud project); the
-other endpoint is the fallback. The prompt is educational only (no buy/sell calls); the parser drops companies the model invents.
+model's own knowledge; `grounded: false`; also on a 429 that names a search/grounding quota). A short 429/503 (Google's "retry in Ns" up
+to 20s, or 4s for 503) is retried once. `GEMINI_API_BASE` overrides the endpoint. The AI Studio API is tried first and also accepts the
+`AQ.` keys; the Vertex API (needs its API enabled on the key's Cloud project) is only the fallback, and is skipped once Studio has
+accepted the key. Failures show Google's reason and the quota that was hit (e.g. a free-tier per-day limit) on the page. The prompt is
+educational only (no buy/sell calls); the parser drops companies the model invents.
 Test offline with a fake server and `GEMINI_API_BASE`; the key is only ever sent in the `x-goog-api-key` header.
 
 Revenue, net income, operating cash flow and free cash flow (last 12 months, US dollars) are columns on the subsector table:

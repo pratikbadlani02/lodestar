@@ -14,6 +14,7 @@ caller except `Refused` (limits / not configured); upstream failures become an `
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -135,14 +136,13 @@ Include every company listed, in the same order."""
 def _targets() -> list[tuple[str, str]]:
     """(label, url-prefix) endpoints to try, best guess first.
 
-    AI Studio keys start "AIza…" and use the generativelanguage API; Vertex AI Express keys start
-    "AQ." and use the aiplatform API. We try the likelier one first and fall back to the other.
+    The AI Studio API (generativelanguage) goes first: it also accepts the "AQ." keys Google now issues,
+    while the Vertex API needs its own API enabled on the key's Cloud project (a 403 otherwise). Vertex is
+    the fallback.
     """
     if settings.gemini_api_base:
         return [("custom", settings.gemini_api_base.rstrip("/"))]
-    order = [("vertex", VERTEX), ("studio", STUDIO)] if settings.gemini_api_key.startswith("AQ.") \
-        else [("studio", STUDIO), ("vertex", VERTEX)]
-    return order
+    return [("studio", STUDIO), ("vertex", VERTEX)]
 
 
 def _models() -> list[str]:
@@ -154,15 +154,39 @@ def _models() -> list[str]:
     return list(seen)
 
 
-def _err_text(resp: httpx.Response) -> str:
+def _err_info(resp: httpx.Response) -> tuple[str, float | None]:
+    """(short reason, seconds Google says to wait). The reason names the quota that was hit when Google says so."""
     try:
-        msg = resp.json().get("error", {}).get("message")
+        err = resp.json().get("error", {})
     except Exception:  # noqa: BLE001 — an HTML error page (e.g. a network filter) is not JSON
-        msg = None
+        err = {}
+    msg = err.get("message")
     if not msg:
         ctype = resp.headers.get("content-type", "")
-        msg = "blocked by a proxy or filter (non-JSON response)" if "html" in ctype else (resp.text or "")[:200]
-    return " ".join(str(msg).split())[:240]
+        return ("blocked by a proxy or filter (non-JSON response)" if "html" in ctype else (resp.text or "")[:120]), None
+    msg = " ".join(str(msg).split())
+    msg = re.split(r"(?<=[.!?])\s", msg, maxsplit=1)[0][:150]        # first sentence only
+    delay, quotas = None, []
+    for d in err.get("details") or []:
+        if not isinstance(d, dict):
+            continue
+        if str(d.get("@type", "")).endswith("RetryInfo"):
+            m = re.match(r"([\d.]+)s", str(d.get("retryDelay", "")))
+            delay = float(m.group(1)) if m else None
+        for v in d.get("violations") or []:
+            q = (v or {}).get("quotaId") or (v or {}).get("quotaMetric")
+            if q:
+                quotas.append(str(q).split("/")[-1][:70])
+    extra = []
+    if quotas:
+        extra.append("quota: " + ", ".join(dict.fromkeys(quotas)))
+    if delay is not None:
+        extra.append(f"retry in {delay:.0f}s")
+    return msg + (f" [{'; '.join(extra)}]" if extra else ""), delay
+
+
+def _err_text(resp: httpx.Response) -> str:
+    return _err_info(resp)[0]
 
 
 class GeminiError(Exception):
@@ -185,6 +209,22 @@ def _body(prompt: str, grounded: bool) -> dict[str, Any]:
     return body
 
 
+RETRY_MAX_WAIT = 20.0      # wait at most this long for a "retry in Ns" before moving to the next model
+
+
+async def _post(client: httpx.AsyncClient, url: str, headers: dict, body: dict) -> httpx.Response:
+    """POST, retrying once after a short wait when Google says it is briefly busy (503) or rate-limited with a
+    small retry delay (429). A daily-quota 429 carries a long or no delay, so it moves on immediately."""
+    resp = await client.post(url, headers=headers, json=body)
+    if resp.status_code in (429, 503):
+        _msg, delay = _err_info(resp)
+        wait = delay if delay is not None else (4.0 if resp.status_code == 503 else None)
+        if wait is not None and wait <= RETRY_MAX_WAIT:
+            await asyncio.sleep(wait + 0.5)
+            resp = await client.post(url, headers=headers, json=body)
+    return resp
+
+
 async def _call_gemini(prompt: str) -> dict[str, Any]:
     """Returns {"text", "sources", "queries", "model", "grounded"}. Raises GeminiError with a short, key-free reason.
 
@@ -199,11 +239,11 @@ async def _call_gemini(prompt: str) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
         for label, prefix in _targets():
             stop_endpoint = False
+            key_accepted = False         # Google answered 400/429/5xx: the key works here, so another endpoint won't help
             for model in _models():
                 for grounded in (True, False):
                     try:
-                        resp = await client.post(f"{prefix}/{model}:generateContent", headers=headers,
-                                                 json=_body(prompt, grounded))
+                        resp = await _post(client, f"{prefix}/{model}:generateContent", headers, _body(prompt, grounded))
                     except httpx.HTTPError as e:
                         problems.append(f"{label}: {type(e).__name__}")
                         stop_endpoint = True
@@ -214,17 +254,23 @@ async def _call_gemini(prompt: str) -> dict[str, Any]:
                             return {**parsed, "model": model, "grounded": grounded}
                         problems.append(f"{label}/{model}: empty answer")
                         break
-                    problems.append(f"{label}/{model}: {resp.status_code} {_err_text(resp)}")
-                    if resp.status_code == 400 and grounded:
+                    reason = _err_text(resp)
+                    problems.append(f"{label}/{model}: {resp.status_code} {reason}")
+                    key_accepted = key_accepted or resp.status_code in (400, 429, 500, 503)
+                    if grounded and (resp.status_code == 400
+                                     or (resp.status_code == 429 and re.search(r"search|ground", reason, re.I))):
                         continue                                  # retry the same model without Google Search
                     rate_limited = rate_limited or resp.status_code == 429
                     stop_endpoint = resp.status_code in (401, 403)
                     break
                 if stop_endpoint:
                     break
-    if rate_limited and not any(" 401 " in p or " 403 " in p for p in problems):
-        raise GeminiError("Gemini's rate limit was hit; try again in a minute.")
-    raise GeminiError("; ".join(dict.fromkeys(problems))[:600] or "no response from Gemini")
+            if key_accepted:
+                break
+    detail = "; ".join(dict.fromkeys(problems))[:900]
+    if rate_limited and detail:
+        raise GeminiError(f"Google rate-limited or capped this key. {detail}")
+    raise GeminiError(detail or "no response from Gemini")
 
 
 def _read_response(data: dict) -> dict[str, Any] | None:
