@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { LayoutGrid, RefreshCw, Grid2x2, Map } from 'lucide-react'
 import { api } from '../lib/api'
+import { startPolling } from '../lib/polling'
 import {
   PageShell, PageHeader, Card, IconButton, Select, Pill,
 } from '../components/ui/primitives'
@@ -213,9 +214,7 @@ export default function Heatmap() {
   // Initial load + auto-refresh every 30s; reloads when the market switches
   // (allSymbols changes with the active market's sector map).
   useEffect(() => {
-    load()
-    intervalRef.current = setInterval(load, REFRESH_MS)
-    return () => clearInterval(intervalRef.current)
+    return startPolling(load, REFRESH_MS)        // pauses while the tab is hidden
   }, [allSymbols])
 
   const allSymbolsLoaded = Object.keys(snapshots).length > 0

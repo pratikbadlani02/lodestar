@@ -4,6 +4,7 @@ import {
   CheckCircle2, AlertCircle, X as XIcon,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { startPolling } from '../lib/polling'
 import ChartWidget from '../components/ChartWidget'
 import { activeCurrency } from '../components/ui/format'
 import { useMarket } from '../lib/MarketContext'
@@ -104,9 +105,7 @@ export default function Trade({ isPaper = false }) {
     if (!activeWatchlistId) return
     setQuotes(null)
     setSelectedSymbol(null)
-    loadQuotes(activeWatchlistId)
-    const t = setInterval(() => loadQuotes(activeWatchlistId), 10000)
-    return () => clearInterval(t)
+    return startPolling(() => loadQuotes(activeWatchlistId), 10000)   // pauses while the tab is hidden
   }, [activeWatchlistId, loadQuotes])
 
   // ── Load account + positions + orders ─────────────────────────────────────

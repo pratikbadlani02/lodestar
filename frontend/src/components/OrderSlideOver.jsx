@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 import { X, Send } from 'lucide-react'
 import { useSymbol } from '../lib/SymbolContext'
 import { api } from '../lib/api'
+import { startPolling } from '../lib/polling'
 import { fmt, fmtSigned, fmtSignedPct, signClass, activeCurrency } from './ui/format'
 
 export default function OrderSlideOver() {
@@ -50,7 +51,6 @@ export default function OrderSlideOver() {
   useEffect(() => {
     if (!open) return
     let cancelled = false
-    let timer
     async function poll() {
       try {
         const r = await api.getSnapshots(symbol)
@@ -67,8 +67,8 @@ export default function OrderSlideOver() {
         })
       } catch {}
     }
-    poll(); timer = setInterval(poll, 8000)
-    return () => { cancelled = true; if (timer) clearInterval(timer) }
+    const stop = startPolling(poll, 8000)        // pauses while the tab is hidden
+    return () => { cancelled = true; stop() }
   }, [open, symbol])
 
   async function submit() {

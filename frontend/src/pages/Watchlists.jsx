@@ -5,6 +5,7 @@ import {
   TrendingUp, TrendingDown, ChevronUp, ChevronDown, BarChart2, ShoppingCart, Loader2, PanelRight, Copy,
 } from 'lucide-react'
 import { api, DEFAULT_LIST_ID } from '../lib/api'
+import { startPolling } from '../lib/polling'
 import { WATCH_EVENT } from '../lib/marketDefaults'
 import { toast } from '../lib/toast'
 import {
@@ -134,14 +135,12 @@ export default function Watchlists() {
     return () => window.removeEventListener(WATCH_EVENT, sync)
   }, [])
   useEffect(() => {
-    setQuotes(null); loadQuotes()
-    const i = setInterval(loadQuotes, 15000)
-    return () => clearInterval(i)
+    setQuotes(null)
+    return startPolling(loadQuotes, 15000)       // pauses while the tab is hidden
   }, [loadQuotes])
   useEffect(() => {
-    setOverview(null); loadOverview()
-    const i = setInterval(loadOverview, 60000)
-    return () => clearInterval(i)
+    setOverview(null)
+    return startPolling(loadOverview, 60000)
   }, [loadOverview])
   // Fundamentals fill in server-side; keep asking until they're all in.
   useEffect(() => {

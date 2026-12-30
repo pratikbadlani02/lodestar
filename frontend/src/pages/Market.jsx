@@ -6,6 +6,7 @@ import {
   Layers, Flame, BarChart3,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { startPolling } from '../lib/polling'
 import { useSymbol } from '../lib/SymbolContext'
 import { useMarket } from '../lib/MarketContext'
 import { useSymbolContextMenu } from '../components/ui/ContextMenu'
@@ -539,11 +540,10 @@ export default function Market() {
   // Re-runs when the market switches so every panel reflects the selection.
   useEffect(() => {
     loadAll()
-    refreshTimer.current = setInterval(() => {
-      loadMacro(); loadCrypto(); loadMovers(); loadMostActives()
-    }, 30000)
-    const newsTimer = setInterval(() => loadNews(), 60000)
-    return () => { clearInterval(refreshTimer.current); clearInterval(newsTimer) }
+    // Both pause while the tab is hidden (the first load above already ran, so the first refresh is a full period away).
+    const stopQuotes = startPolling(() => { loadMacro(); loadCrypto(); loadMovers(); loadMostActives() }, 30000, { immediate: false })
+    const stopNews = startPolling(() => loadNews(), 60000, { immediate: false })
+    return () => { stopQuotes(); stopNews() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [market])
 

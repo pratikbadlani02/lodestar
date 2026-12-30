@@ -2,7 +2,8 @@
 // Slim column showing each tracked symbol with last price, % change, and a
 // 30-day sparkline. Clicking a row sets the active symbol globally.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { startPolling } from '../lib/polling'
 import { ChevronLeft, ChevronRight, Plus, X } from 'lucide-react'
 import { api } from '../lib/api'
 import { useSymbol } from '../lib/SymbolContext'
@@ -33,6 +34,7 @@ export default function WatchRail() {
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem(COLLAPSE_KEY) === '1' } catch { return false }
   })
+  const railRef = useRef(null)
   const [quotes, setQuotes] = useState({})
   const [sparks, setSparks] = useState({})
   const [adding, setAdding] = useState(false)
@@ -44,21 +46,20 @@ export default function WatchRail() {
     try { localStorage.setItem(COLLAPSE_KEY, v ? '1' : '0') } catch {}
   }
 
-  // Poll quote snapshots
+  // Poll quote snapshots — only while the rail is expanded, on screen and the tab is visible
   useEffect(() => {
+    if (collapsed || !symbols.length) return
     let cancelled = false
-    let timer
     async function poll() {
-      if (!symbols.length) return
       try {
         const r = await api.getSnapshots(symbols.join(','))
         if (cancelled) return
         setQuotes(r?.snapshots || {})
       } catch {}
     }
-    poll(); timer = setInterval(poll, 10000)
-    return () => { cancelled = true; if (timer) clearInterval(timer) }
-  }, [symbols])
+    const stop = startPolling(poll, 10000, { el: railRef.current })
+    return () => { cancelled = true; stop() }
+  }, [symbols, collapsed])
 
   // Fetch sparkline bars once when the symbol set changes
   useEffect(() => {
@@ -124,7 +125,7 @@ export default function WatchRail() {
   }
 
   return (
-    <aside className="w-52 bg-surf-1 border-r border-white/[0.06] flex flex-col shrink-0">
+    <aside ref={railRef} className="w-52 bg-surf-1 border-r border-white/[0.06] flex flex-col shrink-0">
       {/* Header */}
       <div className="flex items-center justify-between px-3 py-2.5 border-b border-white/[0.06]">
         <span className="text-2xs uppercase tracking-[0.16em] font-semibold text-ink-3">Watchlist</span>

@@ -17,6 +17,7 @@ import { installHotkeys, useHotkey } from '../lib/hotkeys'
 import TopBar from './TopBar'
 import WatchRail from './WatchRail'
 import Ticker from './Ticker'
+import { isMarketView } from '../lib/polling'
 import OrderSlideOver from './OrderSlideOver'
 import CommandPalette from './CommandPalette'
 import StatusBar from './StatusBar'
@@ -112,6 +113,10 @@ export default function Layout() {
   const hasOwnWatchlist = PAGES_WITH_OWN_WATCHLIST.some(
     (p) => location.pathname === p || location.pathname.startsWith(p + '/'),
   )
+
+  // The watchlist rail and ticker strip (and their quote polling) only exist while someone is watching
+  // markets or trading — not on strategy, backtest, admin or learning pages.
+  const watchingMarkets = isMarketView(location.pathname)
 
   // Lock body scroll while the mobile drawer is open.
   useEffect(() => {
@@ -363,11 +368,11 @@ export default function Layout() {
         </div>
       </aside>
 
-      {authed && !hasOwnWatchlist && <div className="hidden lg:flex"><WatchRail /></div>}
+      {authed && !hasOwnWatchlist && watchingMarkets && <div className="hidden lg:flex"><WatchRail /></div>}
 
       <main className="flex-1 flex flex-col overflow-hidden min-w-0">
         <TopBar onMenuOpen={() => setMobileNavOpen(true)} />
-        <Ticker />
+        {watchingMarkets && <Ticker />}
         {authed && isLive && !tradingOn && (
           <div className="bg-down/10 border-b border-down/25 px-3 md:px-4 py-2 text-xs text-down flex items-center gap-2 backdrop-blur-sm">
             <AlertTriangle size={12} className="shrink-0" />

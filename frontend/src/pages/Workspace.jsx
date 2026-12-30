@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import ChartWidget from '../components/ChartWidget'
 import { api } from '../lib/api'
+import { startPolling } from '../lib/polling'
 import { toast } from '../lib/toast'
 import { useSymbol } from '../lib/SymbolContext'
 import { useMarket } from '../lib/MarketContext'
@@ -48,18 +49,17 @@ function WatchlistColumn() {
 
   // Poll snapshots
   useEffect(() => {
+    if (!symbols.length) return
     let cancelled = false
-    let tick
     async function poll() {
-      if (!symbols.length) return
       try {
         const r = await api.getSnapshots(symbols.join(','))
         if (cancelled) return
         setQuotes(r?.snapshots || {})
       } catch {}
     }
-    poll(); tick = setInterval(poll, 10000)
-    return () => { cancelled = true; if (tick) clearInterval(tick) }
+    const stop = startPolling(poll, 10000)       // pauses while the tab is hidden
+    return () => { cancelled = true; stop() }
   }, [symbols])
 
   function quoteFor(sym) {
@@ -232,9 +232,8 @@ function OrderTicket() {
         setPosition((positions || []).find((p) => p.symbol === symbol) || null)
       } catch {}
     }
-    load()
-    const t = setInterval(load, 10000)
-    return () => { cancelled = true; clearInterval(t) }
+    const stop = startPolling(load, 10000)       // pauses while the tab is hidden
+    return () => { cancelled = true; stop() }
   }, [symbol])
 
   async function submit(e) {

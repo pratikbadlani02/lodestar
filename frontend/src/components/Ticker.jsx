@@ -1,7 +1,8 @@
 // Auto-scrolling ticker strip — shows watchlist quotes cycling left-to-right.
 // Pauses on hover. Clicking a quote activates that symbol globally.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { startPolling } from '../lib/polling'
 import { useSymbol } from '../lib/SymbolContext'
 import { useMarket } from '../lib/MarketContext'
 import { loadWatch, WATCH_EVENT } from '../lib/marketDefaults'
@@ -23,20 +24,21 @@ export default function Ticker() {
   useEffect(() => { setQuotes({}) }, [market])
   const [quotes, setQuotes] = useState({})
   const ctx = useSymbolContextMenu()
+  const stripRef = useRef(null)
 
+  // Only while the strip is on screen and the tab is visible
   useEffect(() => {
+    if (!symbols.length) return
     let cancelled = false
-    let timer
     async function poll() {
-      if (!symbols.length) return
       try {
         const r = await api.getSnapshots(symbols.join(','))
         if (cancelled) return
         setQuotes(r?.snapshots || {})
       } catch {}
     }
-    poll(); timer = setInterval(poll, 10000)
-    return () => { cancelled = true; if (timer) clearInterval(timer) }
+    const stop = startPolling(poll, 10000, { el: stripRef.current })
+    return () => { cancelled = true; stop() }
   }, [symbols])
 
   const items = symbols.map((s) => {
@@ -53,7 +55,7 @@ export default function Ticker() {
   const loop = [...items, ...items]
 
   return (
-    <div className="relative h-7 bg-surf-2/60 border-b border-white/[0.06] overflow-hidden group">
+    <div ref={stripRef} className="relative h-7 bg-surf-2/60 border-b border-white/[0.06] overflow-hidden group">
       <div className="absolute inset-y-0 left-0 w-12 bg-gradient-to-r from-surf-0 to-transparent z-10 pointer-events-none" />
       <div className="absolute inset-y-0 right-0 w-12 bg-gradient-to-l from-surf-0 to-transparent z-10 pointer-events-none" />
       <div className="flex items-center gap-6 px-4 whitespace-nowrap ticker-track group-hover:[animation-play-state:paused]"

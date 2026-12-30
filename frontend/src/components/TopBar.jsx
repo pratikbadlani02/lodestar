@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useLocation } from 'react-router-dom'
+import { startPolling, isMarketView } from '../lib/polling'
 import { Search, X, Clock, ArrowUpRight, ArrowDownRight, Sun, Moon, Rows3, Rows2, Rows4, Menu } from 'lucide-react'
 import { useSymbol } from '../lib/SymbolContext'
 import { useTheme } from '../lib/ThemeContext'
@@ -21,6 +22,7 @@ function useClickOutside(ref, onOutside) {
 
 export default function TopBar({ onMenuOpen }) {
   const navigate = useNavigate()
+  const watching = isMarketView(useLocation().pathname)
   const { symbol, setSymbol, recents, removeRecent } = useSymbol()
   const { theme, toggle: toggleTheme } = useTheme()
   const { density, cycle: cycleDensity } = useDensity()
@@ -54,9 +56,10 @@ export default function TopBar({ onMenuOpen }) {
 
   useEffect(() => { setHi(0) }, [input])
 
+  // The quote for the active symbol: only on market/trading pages, and only while the tab is visible.
   useEffect(() => {
+    if (!watching) { setSnap(null); return }
     let cancelled = false
-    let timer = null
     async function poll() {
       try {
         const r = await api.getSnapshots(symbol)
@@ -75,10 +78,9 @@ export default function TopBar({ onMenuOpen }) {
         if (!cancelled) setSnap(null)
       }
     }
-    poll()
-    timer = setInterval(poll, 15000)
-    return () => { cancelled = true; if (timer) clearInterval(timer) }
-  }, [symbol])
+    const stop = startPolling(poll, 15000)
+    return () => { cancelled = true; stop() }
+  }, [symbol, watching])
 
   function commit(s) {
     const next = String(s || input).toUpperCase().trim()

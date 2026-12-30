@@ -10,6 +10,7 @@ import {
   GitCompare, Bell, LineChart,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { startPolling } from '../lib/polling'
 import { useSymbol } from '../lib/SymbolContext'
 import { fmt, fmtSigned, fmtSignedPct, fmtBig, activeCurrency } from './ui/format'
 import { MiniEquityCurve, PnlCell } from './ui/charts'
@@ -64,9 +65,8 @@ export default function SymbolHeader({ activePage }) {
         })
       } catch {}
     }
-    tick()
-    const id = setInterval(tick, 10_000)
-    return () => { cancelled = true; clearInterval(id) }
+    const stop = startPolling(tick, 10_000)      // pauses while the tab is hidden
+    return () => { cancelled = true; stop() }
   }, [symbol])
 
   // Profile + sparkline — one-shot per symbol (cached)

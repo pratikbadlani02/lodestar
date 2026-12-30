@@ -5,6 +5,7 @@ import {
   BarChart3, Info,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { startPolling } from '../lib/polling'
 import { useSymbol } from '../lib/SymbolContext'
 import { useMarket, marketOf } from '../lib/MarketContext'
 import { loadWatch, persistWatch, WATCH_EVENT } from '../lib/marketDefaults'
@@ -70,16 +71,16 @@ function Watchlist({ active, onSelect }) {
 
   // Poll snapshots
   useEffect(() => {
-    let cancelled = false, timer
+    if (!symbols.length) return
+    let cancelled = false
     async function poll() {
-      if (!symbols.length) return
       try {
         const r = await api.getSnapshots(symbols.join(','))
         if (!cancelled) setQuotes(r?.snapshots || {})
       } catch {}
     }
-    poll(); timer = setInterval(poll, 10000)
-    return () => { cancelled = true; clearInterval(timer) }
+    const stop = startPolling(poll, 10000)       // pauses while the tab is hidden
+    return () => { cancelled = true; stop() }
   }, [symbols])
 
   // Sparklines once per symbol set
@@ -511,10 +512,8 @@ export default function Stocks() {
   useEffect(() => {
     snapSym.current = symbol
     setSnap(null)
-    loadSnap(symbol)
-    if (pollRef.current) clearInterval(pollRef.current)
-    pollRef.current = setInterval(() => loadSnap(symbol), 10_000)
-    return () => clearInterval(pollRef.current)
+    const stop = startPolling(() => loadSnap(symbol), 10_000)   // pauses while the tab is hidden
+    return stop
   }, [symbol, loadSnap])
 
   // Profile (key stats)

@@ -304,6 +304,10 @@ taxonomy's `sectors` (each with `subsectors`). Unknown universe keys are a 400.
   (`ADMIN_USERNAME`/`ADMIN_PASSWORD`); the config admin is always role `admin`.
 - **Frontend** — React + Vite + Tailwind + Zustand. Pages in `frontend/src/pages/`,
   shared API client in `frontend/src/lib/api.js`.
+- **Quote polling** — never use a bare `setInterval` for `/market/snapshots` (or other live quotes): use `startPolling(fn, ms, {el, immediate})`
+  from `frontend/src/lib/polling.js`. It pauses while the tab is hidden (and, with `el`, while that element is off screen or collapsed) and
+  refreshes at once on return. The watchlist rail, ticker strip and top-bar quote also exist only on market/trading routes
+  (`isMarketView`, the allow-list in the same file; add a new market page's first path segment there).
 
 ## Configuration
 
