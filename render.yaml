@@ -59,6 +59,12 @@ services:
         sync: false        # free key from financialmodelingprep.com (analyst price targets)
       - key: GEMINI_API_KEY
         sync: false        # AI company snapshot on subsector pages (Gemini + Google Search grounding)
+      - key: BACKUP_GITHUB_REPO
+        value: pratikbadlani02/lodestar   # encrypted state backup goes to the `state-backup` branch of this repo, never main
+      - key: BACKUP_GITHUB_TOKEN
+        sync: false        # fine-grained token: this repo only, Contents read/write. Backup is off without it
+      - key: BACKUP_PASSPHRASE
+        sync: false        # encrypts the backup (the repo is public). Keep a copy: without it a backup can't be read
       - key: TRADING_ENABLED
         value: "false"     # flip to true after first successful deploy
       - key: STRATEGIES_ENABLED

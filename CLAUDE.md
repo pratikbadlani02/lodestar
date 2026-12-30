@@ -227,9 +227,11 @@ hover definition (`components/Term.jsx`).
 
 AI company snapshot (`services/ai_summary.py`, `components/SubsectorAiSummary.jsx`, migration `0012`, table `subsector_summaries`):
 a panel on each subsector page, written by Gemini with Google Search grounding from our own table of figures (market cap, valuation,
-growth, margins, momentum, revenue, profit, cash flow) for the 20 largest names. `POST /api/subsectors/{slug}/ai-summary` (any logged-in user, 10/day for
+growth, margins, momentum, revenue, profit, cash flow) for **every** name, written in batches of 12 per call (the first call also writes
+the overview/tips/themes; each batch sees the whole group for `vs_peers`). `POST /api/subsectors/{slug}/ai-summary` (any logged-in user, 10/day for
 non-admins) starts a background job and `GET` returns `{status: none|generating|ready|error, summary}`; the result is stored, shown
-with its Google searches and web sources, and flagged stale after 30 days. Needs `GEMINI_API_KEY`. Models: `GEMINI_MODEL`
+with its Google searches and web sources, and flagged stale after a year. Snapshots are **sticky**: a plain POST on a subsector that has
+one just returns it; only an admin can replace it (`?force=true`, the "Rewrite" button). Needs `GEMINI_API_KEY`. Models: `GEMINI_MODEL`
 (default `gemini-3.5-flash-lite`) first, then `GEMINI_FALLBACK_MODEL` (default `gemma-4-31b-it`, then `gemma-4-26b-a4b-it`) when the first is
 rate-limited (429), overloaded (5xx) or unknown (404); a 400 is retried without Google Search (the page then says it ran on the
 model's own knowledge; `grounded: false`; also on a 429 that names a search/grounding quota). A short 429/503 (Google's "retry in Ns" up
@@ -238,6 +240,13 @@ to 20s, or 4s for 503) is retried once. `GEMINI_API_BASE` overrides the endpoint
 accepted the key. Failures show Google's reason and the quota that was hit (e.g. a free-tier per-day limit) on the page. The prompt is
 educational only (no buy/sell calls); the parser drops companies the model invents.
 Test offline with a fake server and `GEMINI_API_BASE`; the key is only ever sent in the `x-goog-api-key` header.
+
+Background fill (`ai_summary.prewarm_next`, scheduler job `ai_summary_prewarm`): every `AI_SUMMARY_PREWARM_MINUTES` (15) it writes up one
+subsector — those with no snapshot first (biggest first), then snapshots missing names (a top-up that only adds the missing companies and
+keeps the existing text). At most `AI_SUMMARY_PREWARM_DAILY` (60) a day; a Google rate/daily limit pauses it 1–6 h (Redis `aisum:prewarm:pause`);
+any other failure skips that subsector for 6 h. A later batch that fails keeps what was written; a name the model never returns is retried
+once, then recorded in the payload's `gave_up`. `AI_SUMMARY_PREWARM=false` turns it off. Admin `GET /api/subsectors/ai-summary-progress`
+reports complete/partial/missing. It only runs while the (free-tier) service is awake.
 
 Revenue, net income, operating cash flow and free cash flow (last 12 months, US dollars) are columns on the subsector table:
 `subsectors.add_financials` reads them from SEC EDGAR (`sec_financials.get_financials`, `ttm`, else the last fiscal year; `fin_basis`
@@ -254,6 +263,25 @@ The side-panel / ticker list ("Default") is stored in the browser (`quant_railwa
 database, so it works signed-out. `lib/api.js` adds it as a virtual list (`id: 'default'`) to `listWatchlists` for signed-in
 users and routes its quotes/overview through `POST /watchlists/adhoc/{quotes,overview}`, its edits to localStorage, and
 "All lists" merges it in — so every list picker shows it. The Watchlists page has a "Save a copy to my account" button.
+
+## State backup & rebuild (`app/services/backup.py`, `app/api/backup.py`, `scripts/restore_state.py`, `REBUILD.md`)
+
+Render's free Postgres expires (~30 days) and has no backups, so the app keeps its own copy: users, strategies, watchlists (+ items),
+price alerts, the subsector taxonomy with admin edits, AI snapshots and the newest 50 backtests (no trades). It is gzip-compressed and
+encrypted (Fernet, scrypt key from `BACKUP_PASSPHRASE`; the passphrase is optional but the repo is public, so set it) and written as one file
+(`BACKUP_PATH`, `lodestar-state.enc`) on the `BACKUP_BRANCH` (`state-backup`) of `BACKUP_GITHUB_REPO` through the GitHub contents API with
+`BACKUP_GITHUB_TOKEN` (fine-grained, Contents read/write). The branch is created from the default branch on first upload and `main` is never
+written. **Never stored: password hashes, API keys, tokens.** Restored users get a random unusable password; an admin sets real ones with
+`PATCH /api/users/{id}/password`.
+
+- Scheduler job `state_backup` ticks hourly and acts only when `BACKUP_INTERVAL_HOURS` (24) passed since the last check (the free tier
+  sleeps, so one long timer would keep resetting). It skips when the data hash is unchanged, refuses an empty database, and refuses a copy
+  under 50% of the previous row count (`force` overrides both).
+- `boot_restore()` runs in the lifespan before the scheduler: only when the database is empty (no users, watchlists, price alerts or AI
+  snapshots) and `BACKUP_AUTORESTORE` is on. Restore is one transaction; "missing" tables only add absent rows, the taxonomy is replaced.
+- Admin API: `GET /api/admin/backup/status`, `POST /api/admin/backup/run?force=`, `GET /api/admin/backup/download` (plain JSON).
+  Status lives in Redis (`backup:status`) and warns when the copy is unencrypted in a public repo.
+- Unconfigured (no repo/token) it is a no-op. Not yet exercised against real GitHub (tested with a fake server). Runbook: `REBUILD.md`.
 
 ## Sentiment scanner (`app/services/sentiment_scanner.py`, `/api/market/sentiment-scan*`)
 
