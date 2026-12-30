@@ -24,6 +24,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.services.ai_summary import prewarm_next
 from app.services.backup import scheduled_backup
 from app.tasks import (
     check_price_alerts,
@@ -109,6 +110,14 @@ def register_jobs(scheduler: AsyncIOScheduler) -> None:
         IntervalTrigger(hours=1, jitter=120, start_date=datetime.now(timezone.utc) + timedelta(minutes=3)),
         id="state_backup",
         name="Back up app state (daily at most, only when changed)",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        prewarm_next,
+        IntervalTrigger(minutes=settings.ai_summary_prewarm_minutes, jitter=60,
+                        start_date=datetime.now(timezone.utc) + timedelta(minutes=5)),
+        id="ai_summary_prewarm",
+        name="Write AI snapshots in the background (one subsector per tick, only where missing)",
         replace_existing=True,
     )
     scheduler.add_job(

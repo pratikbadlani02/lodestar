@@ -72,6 +72,11 @@ class Settings(BaseSettings):
     gemini_fallback_model: str = "gemma-4-31b-it"     # used when the first is rate-limited, overloaded or unavailable
     gemini_api_base: str = ""        # override the endpoint prefix (…/models); empty = try AI Studio, then Vertex
     ai_summary_daily_limit: int = 10  # generations per non-admin user per day
+    # Background fill: write up subsectors that have no snapshot yet (then top up ones that miss names), a few
+    # an hour, so visitors never wait. Backs off when Google reports a rate/daily limit. Off with AI_SUMMARY_PREWARM=false.
+    ai_summary_prewarm: bool = True
+    ai_summary_prewarm_minutes: int = Field(default=15, ge=1, le=1440)   # one subsector per tick
+    ai_summary_prewarm_daily: int = Field(default=60, ge=1, le=500)      # most subsectors started per day
 
     # Durable copy of the app's own state (users, watchlists, strategies, subsector edits, AI snapshots…), kept
     # outside the database so a deleted/expired DB can be rebuilt. Written to a branch of a GitHub repo (never

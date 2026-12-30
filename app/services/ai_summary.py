@@ -36,7 +36,7 @@ from app.services.subsector_blurbs import info_for
 
 logger = get_logger(__name__)
 
-MAX_COMPANIES = 20           # most names written up per subsector (largest by market cap)
+BATCH_SIZE = 12              # companies written up per Gemini call (a big subsector takes several calls)
 STATE_TTL = 300              # a "generating" marker lives this long if the job dies
 ERROR_TTL = 600
 STALE_AFTER_DAYS = 365      # a snapshot rarely goes out of date; it is only flagged after a year
@@ -95,17 +95,29 @@ def _pct(v: Any) -> float | None:
         return None
 
 
-def build_prompt(sub_name: str, sector_name: str, slug: str, rows: list[dict], total: int) -> str:
+def build_prompt(sub_name: str, sector_name: str, slug: str, rows: list[dict], total: int,
+                 peers: list[dict] | None = None, overview: bool = True) -> str:
+    """``rows`` are the companies to write up in this call; ``peers`` (all names in the subsector) give the
+    comparison context when the subsector is split over several calls. ``overview=False`` asks for the
+    companies only (the later batches of a big subsector)."""
     info = info_for(slug) or {}
     context = " ".join(x for x in (info.get("what"), info.get("drivers")) if x)
     table = "\n".join(_facts_line(r) for r in rows)
     symbols = ", ".join(r["symbol"] for r in rows)
+    peer_block = ""
+    if peers and len(peers) > len(rows):
+        peer_block = ("\n\nFor comparison, the whole group of {n} (largest first); use it for vs_peers, but write up only the "
+                      "companies listed above:\n{t}").format(n=len(peers), t="\n".join(_facts_line(p) for p in peers))
+    head = ('  "overview": "3-4 sentences: what this subsector is, what drives it, and how the companies differ",\n'
+            if overview else "")
+    tail = (',\n  "compare_tips": ["3-4 bullets: how to compare these companies and what to look at first"],\n'
+            '  "watch": ["2-3 bullets: current themes or events worth following for this subsector"]' if overview else "")
     return f"""You are an equity research assistant writing a plain-English briefing for a retail investor who is learning.
 
 Subsector: {sub_name} (sector: {sector_name}). {context}
 
-Companies to cover ({len(rows)} of the {total} tracked, largest by market cap). Figures are from our own data feed; "n/a" means missing, never zero:
-{table}
+Companies to cover ({len(rows)} of the {total} tracked, largest by market cap first). Figures are from our own data feed; "n/a" means missing, never zero:
+{table}{peer_block}
 
 Use Google Search to check what each company actually does today and what sets it apart (recent products, segments, moat, strategy, notable risks). Prefer recent, reputable sources. If you cannot confirm something, say so rather than guess. Do not invent numbers: when you cite a figure, it must come from the table above or a source you found.
 
@@ -113,8 +125,7 @@ Write for a beginner: short sentences, define jargon in passing. This is educati
 
 Return ONLY one JSON object (no markdown fences, no commentary) with exactly this shape:
 {{
-  "overview": "3-4 sentences: what this subsector is, what drives it, and how the companies differ",
-  "companies": [
+{head}  "companies": [
     {{
       "symbol": "one of: {symbols}",
       "unique_proposition": "1-2 sentences: what it does and what makes it different from the others here",
@@ -125,9 +136,7 @@ Return ONLY one JSON object (no markdown fences, no commentary) with exactly thi
       "bear_case": "1 sentence",
       "suits": "who this kind of stock tends to suit, e.g. growth, income, turnaround, defensive, speculative"
     }}
-  ],
-  "compare_tips": ["3-4 bullets: how to compare these companies and what to look at first"],
-  "watch": ["2-3 bullets: current themes or events worth following for this subsector"]
+  ]{tail}
 }}
 Include every company listed, in the same order."""
 
@@ -190,7 +199,9 @@ def _err_text(resp: httpx.Response) -> str:
 
 
 class GeminiError(Exception):
-    pass
+    def __init__(self, message: str, rate_limited: bool = False):
+        super().__init__(message)
+        self.rate_limited = rate_limited      # Google capped or throttled the key: slow down, don't hammer
 
 
 _PREAMBLE = "You write careful, factual, educational research briefings. Output valid JSON only.\n\n"
@@ -269,7 +280,7 @@ async def _call_gemini(prompt: str) -> dict[str, Any]:
                 break
     detail = "; ".join(dict.fromkeys(problems))[:900]
     if rate_limited and detail:
-        raise GeminiError(f"Google rate-limited or capped this key. {detail}")
+        raise GeminiError(f"Google rate-limited or capped this key. {detail}", rate_limited=True)
     raise GeminiError(detail or "no response from Gemini")
 
 
@@ -303,7 +314,7 @@ def _list(v: Any, n: int = 4, limit: int = 240) -> list[str]:
     return [t for t in (_s(i, limit) for i in items) if t][:n]
 
 
-def parse_summary(text: str, allowed: dict[str, str]) -> dict[str, Any]:
+def parse_summary(text: str, allowed: dict[str, str], allow_empty: bool = False) -> dict[str, Any]:
     """Pull the JSON object out of the model's answer and keep only what we render.
 
     ``allowed`` maps each covered symbol to its name; companies the model made up are dropped.
@@ -329,7 +340,7 @@ def parse_summary(text: str, allowed: dict[str, str]) -> dict[str, Any]:
             "vs_peers": _s(c.get("vs_peers")), "bull_case": _s(c.get("bull_case")),
             "bear_case": _s(c.get("bear_case")), "suits": _s(c.get("suits"), 120),
         })
-    if not companies:
+    if not companies and not allow_empty:
         raise GeminiError("the model's answer had no usable company entries")
     return {
         "overview": _s(raw.get("overview"), 1200),
@@ -426,49 +437,198 @@ async def start(slug: str, user: str, is_admin: bool, force: bool = False) -> di
     return await status(slug)
 
 
-async def generate(slug: str, user: str) -> None:
-    """Background job: gather data, call Gemini, validate, store."""
+async def _load_rows(slug: str) -> tuple[str, str, list[dict]]:
+    """(subsector name, sector name, every company's figures, largest by market cap first)."""
+    async with AsyncSessionLocal() as db:
+        sub = (await db.execute(
+            select(Subsector).where(Subsector.slug == slug)
+            .options(selectinload(Subsector.members), selectinload(Subsector.sector))
+        )).scalars().first()
+        if not sub:
+            raise GeminiError("unknown subsector")
+        syms = [m.symbol for m in sub.members]
+        name, sector_name = sub.name, sub.sector.name
+    perf, _err = await svc.get_performance(syms, max_age=svc.DEFAULT_MAX_AGE)
+    metrics, _pending = await svc.get_metrics(syms)
+    rows = svc.build_rows(syms, perf, metrics)
+    rows.sort(key=lambda x: x.get("market_cap") or 0, reverse=True)
+    return name, sector_name, rows
+
+
+def _merge_unique(old: list[dict], new: list[dict], key: str) -> list[dict]:
+    seen = {x.get(key) for x in old}
+    return old + [x for x in new if x.get(key) not in seen]
+
+
+async def generate(slug: str, user: str, topup: bool = False) -> Exception | None:
+    """Background job: gather data, call Gemini, validate, store. Returns the error (None on success).
+
+    Every company is written up, in batches of ``BATCH_SIZE`` (one call each; the first also writes the
+    overview, tips and themes). ``topup=True`` only writes the names an existing snapshot lacks and merges
+    them in, leaving what is already there untouched. If a later batch fails, what was written so far is
+    kept (the snapshot then covers fewer names than the subsector has, and a top-up can finish it)."""
     r = await get_redis()
     try:
-        async with AsyncSessionLocal() as db:
-            sub = (await db.execute(
-                select(Subsector).where(Subsector.slug == slug)
-                .options(selectinload(Subsector.members), selectinload(Subsector.sector))
-            )).scalars().first()
-            if not sub:
-                raise GeminiError("unknown subsector")
-            syms = [m.symbol for m in sub.members]
-            name, sector_name = sub.name, sub.sector.name
-        perf, _err = await svc.get_performance(syms, max_age=svc.DEFAULT_MAX_AGE)
-        metrics, _pending = await svc.get_metrics(syms)
-        rows = svc.build_rows(syms, perf, metrics)
-        rows.sort(key=lambda x: x.get("market_cap") or 0, reverse=True)
-        covered = rows[:MAX_COMPANIES]
-        if not covered:
+        name, sector_name, rows = await _load_rows(slug)
+        if not rows:
             raise GeminiError("this subsector has no companies yet")
+        existing = await _stored(slug) if topup else None
+        have = {c["symbol"] for c in (existing or {}).get("companies", [])}
+        gave_up = set((existing or {}).get("gave_up", []))
+        todo = [x for x in rows if x["symbol"] not in have and x["symbol"] not in gave_up]
+        if not todo:
+            await r.delete(_state_key(slug))
+            return None
+        names = {x["symbol"]: x.get("name") or x["symbol"] for x in rows}
 
-        result = await _call_gemini(build_prompt(name, sector_name, slug, covered, len(rows)))
-        parsed = parse_summary(result["text"], {x["symbol"]: x.get("name") or x["symbol"] for x in covered})
+        base = {k: v for k, v in (existing or {}).items() if k not in ("model", "generated_by", "generated_at", "stale")}
+        companies: list[dict] = list(base.get("companies", []))
+        sources: list[dict] = list(base.get("sources", []))
+        searches: list[dict] = list(base.get("searches", []))
+        overview, tips, watch = base.get("overview", ""), base.get("compare_tips", []), base.get("watch", [])
+        grounded, model, wrote, failure = bool(base.get("grounded", True)), None, 0, None
+        for i in range(0, len(todo), BATCH_SIZE):
+            batch = todo[i:i + BATCH_SIZE]
+            try:
+                result = await _call_gemini(build_prompt(name, sector_name, slug, batch, len(rows), peers=rows,
+                                                         overview=existing is None and i == 0))
+                parsed = parse_summary(result["text"], {x["symbol"]: names[x["symbol"]] for x in batch},
+                                       allow_empty=existing is not None)   # a top-up may legitimately add nothing
+            except GeminiError as e:
+                if not wrote:
+                    raise
+                failure = e              # keep the batches already written; a top-up finishes the rest
+                logger.warning("ai_summary_partial", slug=slug, written=wrote, error=str(e)[:200])
+                break
+            if existing is None and i == 0:
+                overview, tips, watch = parsed["overview"], parsed["compare_tips"], parsed["watch"]
+            companies += parsed["companies"]
+            wrote += len(parsed["companies"])
+            model = model or result["model"]
+            grounded = grounded and result["grounded"]
+            sources = _merge_unique(sources, result["sources"], "url")
+            searches = _merge_unique(searches, [{"q": q, "url": f"https://www.google.com/search?q={quote_plus(q)}"}
+                                                for q in result["queries"]], "q")
+            await r.expire(_state_key(slug), STATE_TTL)        # long subsectors take several calls: keep the marker alive
+        order = {x["symbol"]: n for n, x in enumerate(rows)}
+        companies.sort(key=lambda c: order.get(c["symbol"], len(order)))
+        if topup and failure is None:                          # a name asked for twice and still missing is skipped from now on
+            gave_up |= {x["symbol"] for x in todo} - {c["symbol"] for c in companies}
         payload = {
-            **parsed,
-            "covered": len(parsed["companies"]), "total": len(rows),
-            "grounded": result["grounded"],
-            "sources": result["sources"],
-            "searches": [{"q": q, "url": f"https://www.google.com/search?q={quote_plus(q)}"} for q in result["queries"]],
+            "overview": overview, "companies": companies, "compare_tips": tips, "watch": watch,
+            "covered": len(companies), "total": len(rows),
+            "grounded": grounded, "sources": sources[:15], "searches": searches[:12],
+            **({"gave_up": sorted(gave_up)} if gave_up else {}),
         }
         async with AsyncSessionLocal() as db:
             row = await db.get(SubsectorSummary, slug)
             if row:
-                row.payload, row.model, row.generated_by = json.dumps(payload), result["model"], user
-                row.generated_at = datetime.now(timezone.utc)
+                row.payload = json.dumps(payload)
+                if existing is None:
+                    row.model, row.generated_by, row.generated_at = model, user, datetime.now(timezone.utc)
             else:
-                db.add(SubsectorSummary(slug=slug, payload=json.dumps(payload), model=result["model"], generated_by=user))
+                db.add(SubsectorSummary(slug=slug, payload=json.dumps(payload), model=model, generated_by=user))
             await db.commit()
         await r.delete(_state_key(slug))
-        logger.info("ai_summary_done", slug=slug, companies=len(parsed["companies"]), model=result["model"])
+        logger.info("ai_summary_done", slug=slug, companies=len(companies), total=len(rows), model=model, topup=topup)
+        return failure
     except Exception as e:  # noqa: BLE001 — surface a short, key-free reason to the page
         msg = str(e) if isinstance(e, GeminiError) else f"unexpected error ({type(e).__name__})"
         if settings.gemini_api_key:
             msg = msg.replace(settings.gemini_api_key, "[key]")
         logger.error("ai_summary_failed", slug=slug, error=msg)
         await r.set(_state_key(slug), json.dumps({"status": "error", "error": msg}), ex=ERROR_TTL)
+        return e
+
+
+# ── Background pre-warm ───────────────────────────────────────────
+PAUSE_KEY = "aisum:prewarm:pause"
+
+
+async def _next_candidate() -> tuple[str, bool] | None:
+    """The next subsector to work on: one with no snapshot first (biggest first), then snapshots that
+    cover fewer names than the subsector now has. Skips any in flight, recently failed or on cooldown."""
+    r = await get_redis()
+    async with AsyncSessionLocal() as db:
+        subs = (await db.execute(select(Subsector).options(selectinload(Subsector.members)))).scalars().all()
+        rows = {s.slug: s for s in (await db.execute(select(SubsectorSummary))).scalars().all()}
+    fresh, partial = [], []
+    for s in subs:
+        members = {m.symbol for m in s.members}
+        if not members:
+            continue
+        if await r.exists(_state_key(s.slug), f"aisum:prewarm:skip:{s.slug}"):
+            continue
+        row = rows.get(s.slug)
+        if row is None:
+            fresh.append((len(members), s.slug))
+            continue
+        try:
+            data = json.loads(row.payload)
+        except (ValueError, TypeError):
+            continue
+        missing = members - {c.get("symbol") for c in data.get("companies", [])} - set(data.get("gave_up", []))
+        if missing:
+            partial.append((len(missing), s.slug))
+    if fresh:
+        return max(fresh)[1], False
+    if partial:
+        return max(partial)[1], True
+    return None
+
+
+async def prewarm_next() -> None:
+    """Scheduler tick: write up one subsector in the background so visitors never wait for it.
+
+    Gentle on purpose: one subsector per tick, a daily cap, and a pause when Google reports a rate or
+    daily limit, so it never uses up the quota that a person clicking Generate needs."""
+    if not (enabled() and settings.ai_summary_prewarm):
+        return
+    try:
+        r = await get_redis()
+        if await r.exists(PAUSE_KEY):
+            return
+        day = f"aisum:prewarm:count:{datetime.now(timezone.utc):%Y%m%d}"
+        if int(await r.get(day) or 0) >= settings.ai_summary_prewarm_daily:
+            return
+        nxt = await _next_candidate()
+        if not nxt:
+            return
+        slug, topup = nxt
+        if not await r.set(_state_key(slug), json.dumps({"status": "generating", "by": "system", "at": time.time()}),
+                           ex=STATE_TTL, nx=True):
+            return                                              # someone else is already on it
+        if await r.incr(day) == 1:
+            await r.expire(day, 60 * 60 * 26)
+        err = await generate(slug, "system", topup=topup)
+        if err is None:
+            return
+        if getattr(err, "rate_limited", False):
+            hours = 6 if re.search(r"day", str(err), re.I) else 1
+            await r.set(PAUSE_KEY, "1", ex=hours * 3600)
+            logger.warning("ai_summary_prewarm_paused", hours=hours)
+        else:
+            await r.set(f"aisum:prewarm:skip:{slug}", "1", ex=6 * 3600)   # try the others; come back to this one later
+    except Exception as e:  # noqa: BLE001 — a scheduler job must never raise
+        logger.error("ai_summary_prewarm_error", error=type(e).__name__)
+
+
+async def prewarm_progress() -> dict[str, Any]:
+    """How far the background fill has got (for the admin status)."""
+    async with AsyncSessionLocal() as db:
+        subs = (await db.execute(select(Subsector).options(selectinload(Subsector.members)))).scalars().all()
+        rows = {s.slug: s for s in (await db.execute(select(SubsectorSummary))).scalars().all()}
+    done = partial = 0
+    for s in subs:
+        members = {m.symbol for m in s.members}
+        row = rows.get(s.slug)
+        if not row or not members:
+            continue
+        data = json.loads(row.payload)
+        if members - {c.get("symbol") for c in data.get("companies", [])} - set(data.get("gave_up", [])):
+            partial += 1
+        else:
+            done += 1
+    r = await get_redis()
+    return {"enabled": enabled() and settings.ai_summary_prewarm, "subsectors": len(subs), "complete": done,
+            "partial": partial, "missing": len(subs) - done - partial, "paused": bool(await r.exists(PAUSE_KEY))}

@@ -291,6 +291,12 @@ async def summary(
 
 
 # ── One subsector: watchlist + sortable constituents ────────────
+@router.get("/ai-summary-progress")
+async def ai_summary_progress(_admin: str = Depends(require_admin)) -> dict:
+    """How far the background snapshot fill has got: complete / partial / missing subsectors, and whether it is paused."""
+    return await ai_summary.prewarm_progress()
+
+
 @router.get("/{slug}")
 async def get_subsector(
     slug: str,
