@@ -16,7 +16,6 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-import numpy as np
 import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +25,7 @@ from app.core.markets import detect_market, meta
 from app.core.models import OptimizerRun
 from app.services.backtester import create_engine
 from app.services.costs import CostModel
-from app.services.market_data import research_history
+from app.services.market_data import research_history, validate_study_bars
 from app.strategies.registry import get_strategy
 
 logger = get_logger(__name__)
@@ -46,8 +45,8 @@ def evaluate_grid(strategy_type: str, grid: dict, frames: dict[str, pd.DataFrame
     dates = None
     for symbol, frame in frames.items():
         zone = meta(detect_market(symbol))['timezone']
-        sessions = pd.to_datetime(frame['time'], utc=True).dt.tz_convert(zone).dt.date.tolist()
-        if len(sessions) < 100 or sessions != sorted(set(sessions)):
+        sessions = validate_study_bars(symbol, frame, zone)
+        if len(sessions) < 100:
             raise ValueError(f'{symbol}: need at least 100 distinct daily sessions in order.')
         if dates is not None and sessions != dates:
             raise ValueError('Daily histories do not cover the same sessions. Change the symbols or dates.')
@@ -123,8 +122,6 @@ async def run_optimization(db: AsyncSession, run_id: UUID) -> dict:
             if history.empty:
                 raise ValueError(f'{symbol}: no daily history for the requested dates.')
             prices = history[['Open', 'High', 'Low', 'Close', 'Volume']].rename(columns=str.lower)
-            if not np.isfinite(prices.values).all() or (prices.iloc[:, :4] <= 0).any().any():
-                raise ValueError(f'{symbol}: missing or invalid prices. Choose a different window.')
             frames[symbol] = prices.rename_axis('time').reset_index()
 
         all_results = await asyncio.to_thread(evaluate_grid, run.strategy_type, run.param_grid, frames, run.initial_capital)

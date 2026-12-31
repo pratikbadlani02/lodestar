@@ -8,10 +8,11 @@ go long for `drift_days`; after a miss we (optionally) go short.
 DATA NOTE: the fundamentals feed exposes the fiscal *quarter-end* date and the
 EPS surprise, not the exact announcement timestamp — so we approximate the
 announcement as quarter-end + `report_lag_days` (large-caps report ~4 weeks
-after quarter close). Good enough for the drift window; not tick-accurate.
+after quarter close). The estimate can precede publication and introduce look-ahead bias.
 
 Merger-arb and other deal-driven events are out of scope (no deal/M&A feed).
 """
+import math
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
@@ -19,6 +20,7 @@ from typing import Any
 import pandas as pd
 from app.services.backtest_metrics import settle_curve, trade_return_pct
 
+from app.core.markets import detect_market, meta
 from app.core.models import OrderSide
 from app.services.costs import CostLedger, CostModel
 
@@ -52,41 +54,52 @@ class EventBacktestEngine:
     def run(self, symbol: str, df: pd.DataFrame, events: list[dict]) -> dict[str, Any]:
         """events: [{quarter: ISO date, surprise_pct: float}] (quarter-end dates)."""
         df = df.copy().reset_index(drop=True)
+        zone = meta(detect_market(symbol))['timezone']
+        stamps = pd.to_datetime(df['time'])
+        sessions = (stamps.dt.tz_convert(zone) if stamps.dt.tz is not None else stamps).dt.date
         df["time"] = pd.to_datetime(df["time"], utc=True)
         times = df["time"]
         close = df["close"].astype(float)
         opens = df["open"].astype(float)
         n = len(df)
+        if n < 2:
+            raise ValueError('Earnings studies need at least two sessions.')
 
         thr = float(self.params["surprise_threshold"])
         drift = int(self.params["drift_days"])
         lag = int(self.params["report_lag_days"])
         short_misses = bool(self.params["short_misses"])
+        if not math.isfinite(thr) or thr < 0 or drift < 1 or lag < 0:
+            raise ValueError('Use a positive holding period and nonnegative surprise threshold and report lag.')
 
         # Map each earnings event to an entry bar (first bar on/after the
         # approximated announcement date).
-        signals = []  # (entry_i, direction, surprise_pct)
+        signals = {}
+        quarters = set()
         for ev in events:
             q = ev.get("quarter")
             sp = ev.get("surprise_pct")
             if q is None or sp is None:
                 continue
             try:
-                ann = pd.to_datetime(str(q))
-                ann = (ann.tz_localize("UTC") if ann.tzinfo is None else ann.tz_convert("UTC")) + timedelta(days=lag)
-            except Exception:
+                sp = float(sp)
+                quarter = pd.Timestamp(q).date()
+                ann = quarter + timedelta(days=lag)
+            except (ValueError, TypeError, OverflowError):
                 continue
-            after = times[times >= ann]
+            if not math.isfinite(sp) or pd.isna(ann) or ann < sessions.iloc[0] or quarter in quarters:
+                continue
+            after = sessions[sessions >= ann]
             if after.empty:
                 continue
             entry_i = int(after.index[0])
             if entry_i >= n - 1:
                 continue
+            quarters.add(quarter)
             if sp > thr:
-                signals.append((entry_i, 1, sp))
+                signals[entry_i] = 1
             elif sp < -thr and short_misses:
-                signals.append((entry_i, -1, sp))
-        signals.sort()
+                signals[entry_i] = -1
 
         cash = self.initial_capital
         ledger = CostLedger(self.costs)
@@ -97,13 +110,11 @@ class EventBacktestEngine:
         entry_t = None
         exit_i = None
         direction = 0
-        sig_ptr = 0
 
         for i in range(n - 1):
             # Open a position at the next bar when an event fires and we're flat.
-            if pos_qty == 0 and sig_ptr < len(signals) and signals[sig_ptr][0] <= i:
-                _, direction, sp = signals[sig_ptr]
-                sig_ptr += 1
+            if pos_qty == 0 and i in signals:
+                direction = signals[i]
                 ref = float(opens.iloc[i + 1])
                 fill = ref * (1 + self.slippage * direction)
                 qty = self.costs.max_qty(cash * 0.95, fill)
@@ -154,6 +165,7 @@ class EventBacktestEngine:
 
         total_return_pct = (cash / self.initial_capital - 1.0) * 100
         sharpe, max_dd = settle_curve(equity_curve, self.initial_capital, cash)
+        equity_curve[-1]['earnings_coverage'] = {'quarters': len(quarters), 'report_lag_days': lag}
         winners = [t for t in trades if t["pnl"] and t["pnl"] > 0]
         return {
             "final_equity": Decimal(str(round(cash, 2))),

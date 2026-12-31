@@ -93,7 +93,7 @@ export default function BacktestCompare() {
 }
 
 function Comparison({ first, second }) {
-  const { A, B, curve, warnings } = compareRuns(first, second)
+  const { A, B, curve, warnings, shared } = compareRuns(first, second)
   const tickCount = Math.min(8, curve.length)
   const ticks = Array.from({ length: tickCount }, (_, index) => (
     curve[Math.round(index * (curve.length - 1) / Math.max(1, tickCount - 1))].time
@@ -113,7 +113,9 @@ function Comparison({ first, second }) {
     ['Starting capital', (stats, currency) => money(stats.capital, currency)],
     ['Final equity', (stats, currency) => money(stats.final, currency)],
     ['Cost model', costAssumptions],
-    ['Test window', (_, currency, run) => `${dateLabel(run.start_date)} to ${dateLabel(run.end_date)}`],
+    ['Requested dates', (_, currency, run) => `${dateLabel(run.start_date)} to ${dateLabel(run.end_date)}`],
+    ['Observed dates', stats => stats.observations ? `${dateLabel(stats.firstSession)} to ${dateLabel(stats.lastSession)}` : 'N/A'],
+    ['Saved observations', stats => stats.observations ?? 'N/A'],
     ['Symbols', (_, currency, run) => run.symbols.join(', ')],
   ]
   return (
@@ -121,6 +123,7 @@ function Comparison({ first, second }) {
       {warnings.length > 0 && <Alert variant="warn" title="Comparison limits">{warnings.join('. ')}.</Alert>}
       <Card>
         <SectionHeader icon={BarChart3} title="Return since each start" />
+        <p className="px-4 pt-2 text-xs text-ink-3">{shared} of {curve.length} plotted dates have observations from both runs.</p>
         <div className="flex gap-4 px-4 pt-3 text-xs">
           {series.map(({ key, color, run }) => (
             <Link key={key} to={`/backtests/${run.id}`} className="min-w-0 truncate hover:underline" style={{ color }}>{key}: {run.name}</Link>
@@ -136,7 +139,7 @@ function Comparison({ first, second }) {
                 <ReferenceLine y={0} stroke={chartColors.axis()} strokeDasharray="3 4" />
                 <Tooltip contentStyle={tooltipStyle()} labelFormatter={dateLabel} formatter={percent} />
                 {series.map(({ key, color }) => (
-                  <Line key={key} type="linear" dataKey={key} stroke={color} dot={curve.length <= 12} connectNulls
+                  <Line key={key} type="linear" dataKey={key} stroke={color} dot={curve.length <= 12}
                     strokeWidth={2} strokeDasharray={key === 'B' ? '6 3' : undefined} isAnimationActive={false} />
                 ))}
               </LineChart>

@@ -225,11 +225,19 @@ class OptimizerCreate(ResearchWindow):
                         or (isinstance(default, int) and not isinstance(value, int))
                         or (default > 0 and value <= 0) or abs(value) > 1e10):
                     raise ValueError(f'{key}: invalid parameter value.')
-        if self.strategy_type == 'sma_crossover':
-            short = self.param_grid.get('short_window', [strategy.default_params['short_window']])
-            long = self.param_grid.get('long_window', [strategy.default_params['long_window']])
-            if max(short) >= min(long):
-                raise ValueError('Every short window must be smaller than every long window.')
+        ordered = {
+            'sma_crossover': ('short_window', 'long_window'),
+            'macd_crossover': ('fast_period', 'slow_period'),
+            'rsi_mean_reversion': ('oversold', 'overbought'),
+        }.get(self.strategy_type)
+        if ordered:
+            lower, upper = ordered
+            lows = self.param_grid.get(lower, [strategy.default_params[lower]])
+            highs = self.param_grid.get(upper, [strategy.default_params[upper]])
+            if max(lows) >= min(highs):
+                raise ValueError(f'Every {lower} must be smaller than every {upper}.')
+            if self.strategy_type == 'rsi_mean_reversion' and max(highs) >= 100:
+                raise ValueError('RSI thresholds must be strictly between 0 and 100.')
         return self
 
 
@@ -396,8 +404,8 @@ async def export_backtest_csv(
             t.symbol, t.side.value,
             t.entry_time.isoformat(),
             t.exit_time.isoformat() if t.exit_time else "",
-            t.entry_price, t.exit_price or "", t.qty,
-            t.pnl or "", t.pnl_pct or "", t.reason or "",
+            t.entry_price, t.exit_price, t.qty,
+            t.pnl, t.pnl_pct, t.reason,
         ])
 
     return Response(

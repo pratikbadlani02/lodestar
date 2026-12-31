@@ -18,14 +18,22 @@ from decimal import Decimal
 from typing import Any
 
 import pandas as pd
+from pydantic import BaseModel, ConfigDict, Field
 from app.services.backtest_metrics import settle_curve, trade_return_pct
 
 from app.core.models import OrderSide
 
-OPTIONS_REGISTRY: dict[str, dict[str, Any]] = {
-    "covered_call":     {"dte": 30, "otm_pct": 0.05, "iv": 0.0, "risk_free": 0.04, "cycle_days": 21},
-    "cash_secured_put": {"dte": 30, "otm_pct": 0.05, "iv": 0.0, "risk_free": 0.04, "cycle_days": 21},
-}
+class OptionAssumptions(BaseModel):
+    model_config = ConfigDict(strict=True, extra='forbid', allow_inf_nan=False)
+
+    dte: int = Field(default=30, ge=1, le=3660)
+    otm_pct: float = Field(default=0.05, ge=0, lt=1)
+    iv: float = Field(default=0.0, ge=0, le=10)
+    risk_free: float = Field(default=0.04, ge=-1, le=1)
+    cycle_days: int = Field(default=21, ge=5, le=3660)
+
+
+OPTIONS_REGISTRY = {strategy: OptionAssumptions().model_dump() for strategy in ('covered_call', 'cash_secured_put')}
 _DESC = {
     "covered_call": "Covered call — long stock + short OTM call (BS-priced)",
     "cash_secured_put": "Cash-secured put — short OTM put, BS-priced premium harvest",
@@ -56,7 +64,7 @@ def bs_price(S: float, K: float, T: float, r: float, sigma: float, call: bool) -
 class OptionsBacktestEngine:
     def __init__(self, strategy_type, params, initial_capital, commission_per_trade=0.0, slippage_bps=0.0):
         self.stype = strategy_type
-        self.params = {**OPTIONS_REGISTRY[strategy_type], **(params or {})}
+        self.params = OptionAssumptions.model_validate({**OPTIONS_REGISTRY[strategy_type], **(params or {})}).model_dump()
         self.initial_capital = float(initial_capital)
         self.required_bars = 60
 
@@ -67,12 +75,16 @@ class OptionsBacktestEngine:
         n = len(df)
         if n < self.required_bars + 5:
             raise ValueError(f"Not enough data: {n} bars")
+        if not (close.gt(0) & close.lt(math.inf)).all():
+            raise ValueError(f'{symbol}: every underlying close must be positive and finite.')
+        if times.isna().any() or not times.is_monotonic_increasing or times.dt.date.duplicated().any():
+            raise ValueError(f'{symbol}: daily option prices need distinct, ordered dates.')
 
-        r = float(self.params["risk_free"])
-        otm = float(self.params["otm_pct"])
-        cycle = max(5, int(self.params["cycle_days"]))
-        dte_years = float(self.params["dte"]) / 365.0
-        fixed_iv = float(self.params["iv"])
+        r = self.params['risk_free']
+        otm = self.params['otm_pct']
+        cycle = self.params['cycle_days']
+        dte = self.params['dte']
+        fixed_iv = self.params['iv']
 
         # Trailing realized vol (annualized) as the IV proxy unless `iv` is set.
         rvol = close.pct_change().rolling(20).std() * math.sqrt(252)
@@ -96,7 +108,7 @@ class OptionsBacktestEngine:
             S = float(close.iloc[i])
 
             # Settle at expiry.
-            if pos is not None and i >= pos["expiry_i"]:
+            if pos is not None and times.iloc[i].date() >= pos['expiry']:
                 Sx = S
                 payoff = 0.0  # what we owe option holders at expiry (per share)
                 for leg in pos["short"]:
@@ -119,36 +131,41 @@ class OptionsBacktestEngine:
 
             # Open a new cycle when flat and on cadence.
             if pos is None and (i - start) % cycle == 0 and i + 2 < n:
+                collateral = S if self.stype == 'covered_call' else round(S * (1 - otm), 2)
+                if not math.isfinite(collateral) or collateral <= 0:
+                    raise ValueError('Invalid option collateral price.')
+                contracts = int(cash // (collateral * 100))
+                if contracts < 1:
+                    equity_curve.append({'t': times.iloc[i].isoformat(), 'equity': round(cash, 2)})
+                    continue
+                sh = contracts * 100
                 sigma = sigma_at(i)
-                # expiry bar ≈ dte calendar days out
-                expiry_i = min(n - 1, i + int(round(dte_years * 252)))
-                T = dte_years
+                expiry = times.iloc[i].date() + pd.Timedelta(days=dte)
+                T = dte / 365.0
                 if self.stype == "covered_call":
-                    contracts = max(1, int(self.initial_capital // (S * 100)))
-                    sh = contracts * 100
                     K = round(S * (1 + otm), 2)
+                    if K <= 0:
+                        raise ValueError('Modeled call strike must be positive.')
                     prem = bs_price(S, K, T, r, sigma, True)
                     cash -= sh * S            # buy stock
                     cash += prem * sh         # sell call
                     pos = {"short": [{"K": K, "call": True, "sigma": sigma}], "stock": sh,
-                           "shares": sh, "S0": S, "t0": times.iloc[i], "expiry_i": expiry_i,
+                           "shares": sh, "S0": S, "t0": times.iloc[i], "expiry": expiry,
                            "equity_open": cash + sh * S - bs_price(S, K, T, r, sigma, True) * sh,
                            "label": f"covered call K={K} dte={self.params['dte']}"}
                 elif self.stype == "cash_secured_put":
-                    K = round(S * (1 - otm), 2)
-                    contracts = max(1, int(self.initial_capital // (K * 100)))
-                    sh = contracts * 100
+                    K = collateral
                     prem = bs_price(S, K, T, r, sigma, False)
                     cash += prem * sh
                     pos = {"short": [{"K": K, "call": False, "sigma": sigma}], "stock": 0,
-                           "shares": sh, "S0": S, "t0": times.iloc[i], "expiry_i": expiry_i,
+                           "shares": sh, "S0": S, "t0": times.iloc[i], "expiry": expiry,
                            "equity_open": cash - bs_price(S, K, T, r, sigma, False) * sh,
                            "label": f"cash-secured put K={K} dte={self.params['dte']}"}
 
             # Daily mark-to-model equity.
             eq = cash
             if pos is not None:
-                T_rem = max(0.0, (pos["expiry_i"] - i)) / 252.0
+                T_rem = (pos['expiry'] - times.iloc[i].date()).days / 365.0
                 eq += pos["stock"] * S
                 for leg in pos["short"]:
                     eq -= option_value(S, leg, T_rem) * pos["shares"]
@@ -157,15 +174,14 @@ class OptionsBacktestEngine:
         # Final settle of any open position at last price.
         if pos is not None:
             Sx = float(close.iloc[-1])
-            payoff = sum(max(0.0, (Sx - leg["K"]) if leg["call"] else (leg["K"] - Sx)) for leg in pos["short"])
-            cash += pos["stock"] * Sx - payoff * pos["shares"]
+            cash = eq
             pnl = cash - pos["equity_open"]
             trades.append({
                 "symbol": symbol, "side": OrderSide.SELL.value,
                 "entry_time": pos["t0"].to_pydatetime(), "exit_time": times.iloc[-1].to_pydatetime(),
                 "entry_price": Decimal(str(round(pos["S0"], 4))), "exit_price": Decimal(str(round(Sx, 4))),
                 "qty": Decimal(str(pos["shares"])), "pnl": Decimal(str(round(pnl, 2))),
-                "pnl_pct": trade_return_pct(pnl, pos['equity_open']), "reason": pos["label"] + " (final)",
+                "pnl_pct": trade_return_pct(pnl, pos['equity_open']), "reason": pos["label"] + " (final mark-to-model)",
             })
 
         return _metrics(self.initial_capital, cash, equity_curve, trades)

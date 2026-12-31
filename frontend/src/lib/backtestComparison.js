@@ -1,3 +1,5 @@
+import { exchangeZone } from './researchDates.js'
+
 function numberOrNull(value) {
   if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null
   const parsed = Number(value)
@@ -15,8 +17,11 @@ export function summarizeRun(run) {
   const trades = numberOrNull(run.total_trades)
   const terms = ['slippage_bps', 'commission_per_trade', 'commission_pct'].map(key => numberOrNull(run.params?.[key]))
   const drawdown = numberOrNull(run.max_drawdown_pct)
+  const version = run.equity_curve?.at(-1)?.simulation_version ?? 1
   return {
     capital, costs, trades,
+    version, legacy: version < 2,
+    options: ['covered_call', 'cash_secured_put'].includes(run.strategy_type),
     final: numberOrNull(run.final_equity),
     costPct: costs !== null && capital > 0 ? costs * 100 / capital : null,
     assumptions: costs !== null && !terms.includes(null) ? terms : null,
@@ -52,6 +57,7 @@ export function summarizeHistory(runs) {
 }
 
 export function costAssumptions(summary, currency) {
+  if (summary.options) return 'Black-Scholes model prices. No slippage or commissions.'
   if (summary.costs === null) return 'Costs not recorded'
   if (!summary.assumptions) return 'Cost settings not recorded'
   const [slippage, fixed, percent] = summary.assumptions
@@ -84,12 +90,15 @@ export function compareRuns(first, second) {
   const A = summarizeRun(first)
   const B = summarizeRun(second)
   const warnings = []
+  if (A.version !== B.version) warnings.push('Different simulation versions: rerun older studies before comparing results')
   const symbols = run => [...new Set(run.symbols)].sort().join(',')
   if (timestamp(first.start_date) !== timestamp(second.start_date) || timestamp(first.end_date) !== timestamp(second.end_date)) {
     warnings.push('Different test windows')
   }
   if (symbols(first) !== symbols(second)) warnings.push('Different symbol sets')
-  if (!A.assumptions || !B.assumptions) warnings.push('Incomplete cost assumptions')
+  if (exchangeZone(first.symbols[0]) !== exchangeZone(second.symbols[0])) warnings.push('Different currencies: returns exclude exchange-rate changes')
+  if (A.options || B.options) warnings.push('Option simulations exclude trading costs')
+  else if (!A.assumptions || !B.assumptions) warnings.push('Incomplete cost assumptions')
   else if (A.assumptions.some((value, index) => value !== B.assumptions[index])) warnings.push('Different cost assumptions')
   const points = new Map()
   for (const [key, run, summary] of [['A', first, A], ['B', second, B]]) {
@@ -98,7 +107,10 @@ export function compareRuns(first, second) {
       warnings.push(`${key}: missing starting capital`)
       continue
     }
-    const history = equityHistory(run)
+    const history = equityHistory(run, exchangeZone(run.symbols[0]))
+    summary.observations = history.points.length
+    summary.firstSession = history.points[0]?.time
+    summary.lastSession = history.points.at(-1)?.time
     if (history.warning) warnings.push(`${key}: ${history.warning}`)
     for (const { time, equity } of history.points) {
       const row = points.get(time) ?? { time, A: null, B: null }
@@ -106,5 +118,8 @@ export function compareRuns(first, second) {
       points.set(time, row)
     }
   }
-  return { A, B, warnings, curve: Array.from(points.values()).sort((left, right) => left.time - right.time) }
+  const curve = Array.from(points.values()).sort((left, right) => left.time - right.time)
+  const shared = curve.filter(row => row.A !== null && row.B !== null).length
+  if (shared !== curve.length) warnings.push('Different observed sessions')
+  return { A, B, warnings, curve, shared }
 }

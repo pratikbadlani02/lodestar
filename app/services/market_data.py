@@ -52,6 +52,24 @@ def benchmark_closes(symbol: str, start: str, end: str) -> dict[str, float]:
     return {stamp.date().isoformat(): float(close) for stamp, close in frame["Close"].dropna().items()}
 
 
+def validate_study_bars(symbol: str, frame: pd.DataFrame, zone: str) -> list:
+    """Require one ordered, internally consistent OHLCV record per observed session."""
+    stamps = pd.to_datetime(frame['time'], errors='coerce')
+    sessions = (stamps.dt.tz_convert(zone) if stamps.dt.tz is not None else stamps).dt.date
+    if sessions.isna().any() or not sessions.is_monotonic_increasing or sessions.duplicated().any():
+        raise ValueError(f'{symbol}: daily sessions must have unique, ordered dates.')
+    prices = frame[['open', 'high', 'low', 'close']]
+    valid = (
+        prices.gt(0).all(axis=1) & prices.lt(float('inf')).all(axis=1)
+        & frame['volume'].ge(0) & frame['volume'].lt(float('inf'))
+        & frame['open'].between(frame['low'], frame['high'])
+        & frame['close'].between(frame['low'], frame['high'])
+    ).fillna(False)
+    if not valid.all():
+        raise ValueError(f'{symbol}: invalid daily prices or volume on {sessions[~valid].iloc[0]}.')
+    return sessions.tolist()
+
+
 def _fetch_yf_bars_sync(
     symbol: str, timeframe: str, start: datetime, end: datetime
 ) -> list[dict]:

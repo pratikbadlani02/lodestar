@@ -19,13 +19,11 @@ import numpy as np
 import pandas as pd
 from app.services.backtest_metrics import settle_curve, trade_return_pct
 
-from app.core.logging import get_logger
 from app.core.models import OrderSide
 from app.services.backtester import _utc_naive
 from app.services.costs import CostLedger, CostModel
 from app.strategies.cross_sectional import get_xs_strategy
 
-logger = get_logger(__name__)
 
 
 class PortfolioBacktestEngine:
@@ -73,18 +71,21 @@ class PortfolioBacktestEngine:
         pos = {s: 0.0 for s in symbols}
         entry_px = {s: 0.0 for s in symbols}
         entry_t = {s: None for s in symbols}
+        entry_fees = dict.fromkeys(symbols, 0.0)
         trades: list[dict[str, Any]] = []
         equity_curve: list[dict[str, Any]] = []
         target: dict[str, float] = {}
 
         long_short = getattr(self.strategy, "long_short", False)
 
-        def _close_trade(s, qty, entry_price, entry_time, exit_price, exit_time, reason):
-            # qty is SIGNED (long > 0, short < 0); pnl works for both sides.
-            # Round-trip commission on the entry and exit notionals (slippage is already in the fills).
-            pnl = (exit_price - entry_price) * qty - self.costs.fee(entry_price * abs(qty)) - self.costs.fee(exit_price * abs(qty))
+        def close_trade(symbol, qty, exit_price, exit_time, exit_fee, reason):
+            entry_price = entry_px[symbol]
+            allocated = entry_fees[symbol] * abs(qty / pos[symbol])
+            entry_fees[symbol] -= allocated
+            pnl = (exit_price - entry_price) * qty - allocated - exit_fee
+            entry_time = entry_t[symbol]
             trades.append({
-                "symbol": s, "side": OrderSide.BUY.value if qty > 0 else OrderSide.SELL.value,
+                "symbol": symbol, "side": OrderSide.BUY.value if qty > 0 else OrderSide.SELL.value,
                 "entry_time": entry_time.to_pydatetime() if hasattr(entry_time, "to_pydatetime") else entry_time,
                 "exit_time": exit_time.to_pydatetime() if hasattr(exit_time, "to_pydatetime") else exit_time,
                 "entry_price": Decimal(str(round(entry_price, 4))),
@@ -94,6 +95,31 @@ class PortfolioBacktestEngine:
                 "pnl_pct": trade_return_pct(pnl, entry_price * abs(qty)),
                 "reason": reason,
             })
+
+        def rebalance(symbol, desired, reference, stamp, reason):
+            nonlocal cash
+            old = pos[symbol]
+            delta = desired - old
+            if not delta:
+                return
+            fill = reference * (1 + self.slippage if delta > 0 else 1 - self.slippage)
+            ledger.note_slippage(delta, reference)
+            fee = ledger.pay_fee(abs(delta) * fill)
+            cash -= delta * fill + fee
+            if old * delta < 0:
+                closed = math.copysign(min(abs(delta), abs(old)), old)
+                exit_fee = fee * abs(closed / delta)
+                close_trade(symbol, closed, fill, stamp, exit_fee,
+                            'rebalance_trim' if abs(closed) < abs(old) else reason)
+                fee -= exit_fee
+                delta += closed
+                old -= closed
+            if delta:
+                entry_px[symbol] = (entry_px[symbol] * abs(old) + fill * abs(delta)) / abs(desired)
+                if not old:
+                    entry_t[symbol] = stamp
+                entry_fees[symbol] += fee
+            pos[symbol] = desired
 
         first = self.required_bars
         if eval_start is not None:
@@ -112,9 +138,8 @@ class PortfolioBacktestEngine:
                 sub = {s: pd.DataFrame({"close": closes[s].iloc[: i + 1].to_numpy()}) for s in symbols}
                 try:
                     target = self.strategy.target_weights(sub)
-                except Exception as e:
-                    logger.error("xs_rebalance_error", error=str(e), bar=i)
-                    target = {}
+                except Exception as exc:
+                    raise ValueError(f'Portfolio ranking failed at {t}: {exc}') from exc
 
                 equity = cash + sum(pos[s] * float(closes[s].iloc[i]) for s in symbols)
 
@@ -127,13 +152,7 @@ class PortfolioBacktestEngine:
                         w = target.get(s, 0.0)
                         desired = math.floor((w * equity) / (px * (1 + self.slippage))) if w > 0 else 0
                         if desired < pos[s]:
-                            sell_qty = pos[s] - desired
-                            ledger.note_slippage(sell_qty, px)
-                            cash += sell_qty * px * (1 - self.slippage) - ledger.pay_fee(sell_qty * px * (1 - self.slippage))
-                            if desired == 0 and pos[s] > 0:
-                                _close_trade(s, pos[s], entry_px[s], entry_t[s], px * (1 - self.slippage), nt, f"rotated out (w={w:.2f})")
-                                entry_px[s], entry_t[s] = 0.0, None
-                            pos[s] = desired
+                            rebalance(s, desired, px, nt, f"rotated out (w={w:.2f})")
                     for s in symbols:
                         w = target.get(s, 0.0)
                         if w <= 0:
@@ -150,14 +169,7 @@ class PortfolioBacktestEngine:
                             add = self.costs.max_qty(cash, fill)
                         if add <= 0:
                             continue
-                        ledger.note_slippage(add, px)
-                        cost = add * fill + ledger.pay_fee(add * fill)
-                        if pos[s] == 0:
-                            entry_px[s], entry_t[s] = fill, nt
-                        else:
-                            entry_px[s] = (entry_px[s] * pos[s] + fill * add) / (pos[s] + add)
-                        cash -= cost
-                        pos[s] += add
+                        rebalance(s, pos[s] + add, px, nt, 'rebalance')
                 else:
                     # ── Long/short: signed target positions ───────────────
                     for s in symbols:
@@ -172,30 +184,8 @@ class PortfolioBacktestEngine:
                             fill = px * (1 - self.slippage)
                             desired = -math.floor((abs(w) * equity) / fill)
                         else:
-                            desired, fill = 0, px
-                        old = pos[s]
-                        if desired == old:
-                            continue
-                        delta = desired - old
-                        # Cash: buy at ask, sell/short at bid.
-                        ledger.note_slippage(delta, px)
-                        if delta > 0:
-                            leg = delta * px * (1 + self.slippage)
-                            cash -= leg + ledger.pay_fee(leg)
-                        else:
-                            leg = (-delta) * px * (1 - self.slippage)
-                            cash += leg - ledger.pay_fee(leg)
-                        if old == 0:
-                            entry_px[s], entry_t[s] = fill, nt
-                        elif (old > 0) == (desired > 0) and desired != 0:
-                            if abs(desired) > abs(old):  # adding to same side
-                                entry_px[s] = (entry_px[s] * abs(old) + fill * (abs(desired) - abs(old))) / abs(desired)
-                            # trimming same side → keep entry
-                        else:  # crossed zero or flipped sign → realize old lot
-                            close_px = px * (1 - self.slippage) if old > 0 else px * (1 + self.slippage)
-                            _close_trade(s, old, entry_px[s], entry_t[s], close_px, nt, "rotated/flipped")
-                            entry_px[s], entry_t[s] = (fill, nt) if desired != 0 else (0.0, None)
-                        pos[s] = desired
+                            desired = 0
+                        rebalance(s, desired, px, nt, 'rotated/flipped')
 
             # Daily mark-to-market at bar i+1 close (signed-safe).
             eq = cash + sum(pos[s] * float(closes[s].iloc[i + 1]) for s in symbols)
@@ -206,11 +196,7 @@ class PortfolioBacktestEngine:
         for s in symbols:
             if pos[s] != 0:
                 ref = float(closes[s].iloc[-1])
-                px = ref * (1 - self.slippage) if pos[s] > 0 else ref * (1 + self.slippage)  # sell at bid / cover at ask
-                ledger.note_slippage(pos[s], ref)
-                cash += pos[s] * px - ledger.pay_fee(pos[s] * px)
-                _close_trade(s, pos[s], entry_px[s], entry_t[s], px, last_t, "backtest_end_liquidation")
-                pos[s] = 0.0
+                rebalance(s, 0, ref, last_t, 'backtest_end_liquidation')
 
         return self._metrics(cash, equity_curve, trades, ledger)
 

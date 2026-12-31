@@ -19,12 +19,16 @@ export function dividendGrowth(annual, year = new Date().getFullYear()) {
   return ((values.get(year - 1) / values.get(year - 6)) ** 0.2 - 1) * 100
 }
 
+export function exchangeZone(symbol) {
+  return /\.(NS|BO)$/i.test(symbol) ? 'Asia/Kolkata' : 'America/New_York'
+}
+
 export function exchangeDay(value, symbol) {
   if (!value) return null
   if (typeof value === 'string' && !/(?:Z|[+-]\d\d:\d\d)$/i.test(value)) return calendarDay(value)
   const stamp = new Date(typeof value === 'number' && value < 1e11 ? value * 1000 : value)
   if (!Number.isFinite(stamp.getTime())) return null
-  return stamp.toLocaleDateString('sv-SE', { timeZone: /\.(NS|BO)$/i.test(symbol) ? 'Asia/Kolkata' : 'America/New_York' })
+  return stamp.toLocaleDateString('sv-SE', { timeZone: exchangeZone(symbol) })
 }
 
 export function chartBars(input, symbol, intraday) {

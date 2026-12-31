@@ -29,14 +29,12 @@ import numpy as np
 import pandas as pd
 from app.services.backtest_metrics import settle_curve, trade_return_pct
 
-from app.core.logging import get_logger
 from app.core.models import OrderSide
-from app.services.backtester import ExitRules, _utc_naive
+from app.services.backtester import ExitRules, _utc_naive, backtest_signal
 from app.services.costs import CostLedger, CostModel
 from app.strategies.base import Signal, SignalType
 from app.strategies.registry import get_strategy
 
-logger = get_logger(__name__)
 
 
 class SignalPortfolioEngine:
@@ -146,10 +144,7 @@ class SignalPortfolioEngine:
             for s in symbols:
                 if pos[s] <= 0:
                     continue
-                try:
-                    sig = self.strategy.generate_signal(s, aligned[s].iloc[: i + 1])
-                except Exception as e:
-                    logger.error("sigport_error", symbol=s, error=str(e)); sig = None
+                sig = backtest_signal(self.strategy, s, aligned[s].iloc[: i + 1])
                 if sig is not None and sig.signal in (SignalType.SELL, SignalType.CLOSE):
                     px = float(opens[s].iloc[i + 1])
                     if np.isfinite(px) and px > 0:
@@ -160,10 +155,7 @@ class SignalPortfolioEngine:
             for s in symbols:
                 if pos[s] > 0 or held >= max_pos or cash <= 1:
                     continue
-                try:
-                    sig = self.strategy.generate_signal(s, aligned[s].iloc[: i + 1])
-                except Exception:
-                    sig = None
+                sig = backtest_signal(self.strategy, s, aligned[s].iloc[: i + 1])
                 if sig is not None and sig.signal == SignalType.BUY:
                     px = float(opens[s].iloc[i + 1])
                     if not (np.isfinite(px) and px > 0):

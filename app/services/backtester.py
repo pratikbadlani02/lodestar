@@ -23,13 +23,16 @@ import numpy as np
 import pandas as pd
 from app.services.backtest_metrics import settle_curve, trade_return_pct
 
-from app.core.logging import get_logger
 from app.core.models import OrderSide
 from app.services.costs import CostLedger, CostModel
 from app.strategies.base import Signal, SignalType
 from app.strategies.registry import get_strategy
 
-logger = get_logger(__name__)
+def backtest_signal(strategy, symbol, window):
+    try:
+        return strategy.generate_signal(symbol, window)
+    except Exception as exc:
+        raise ValueError(f"{symbol}: signal calculation failed at {window['time'].iloc[-1]}: {exc}") from exc
 
 
 def _utc_naive(x) -> pd.Timestamp:
@@ -205,11 +208,7 @@ class BacktestEngine:
         # the current bar, generate signal, execute at next bar's open.
         for i in range(first, len(df) - 1):
             window = df.iloc[: i + 1].reset_index(drop=True)
-            signal: Signal | None = None
-            try:
-                signal = self.strategy.generate_signal(symbol, window)
-            except Exception as e:
-                logger.error("backtest_strategy_error", error=str(e), bar=i)
+            signal = backtest_signal(self.strategy, symbol, window)
 
             next_bar = df.iloc[i + 1]
             fill_price_base = float(next_bar["open"])

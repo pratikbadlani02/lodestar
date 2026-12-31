@@ -112,6 +112,7 @@ def settle_curve(curve: list[dict], initial: float, final: float) -> tuple[float
     if not curve:
         return 0.0, 0.0
     curve[-1]["equity"] = round(final, 2)
+    curve[-1]['simulation_version'] = 2
     balances = np.array([initial, *(point["equity"] for point in curve)], dtype=float)
     with np.errstate(divide="ignore", invalid="ignore"):
         returns = np.diff(balances) / balances[:-1]

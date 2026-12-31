@@ -17,6 +17,127 @@ from app.services.backtest_metrics import compare_benchmark
 from app.services.optimizer import evaluate_grid, run_optimization
 
 
+class SignalIntegrityTests(unittest.TestCase):
+    def test_optimizer_rejects_invalid_history_before_ranking(self):
+        dates = pd.bdate_range('2023-01-02', periods=300, tz='America/New_York')
+        prices = [100 + 10 * ((index % 20) / 20) for index in range(len(dates))]
+        for key, value in [('low', 120), ('high', 90), ('open', 0), ('close', float('nan')), ('volume', -1)]:
+            bars = pd.DataFrame(dict(time=dates, open=prices, high=prices, low=prices, close=prices, volume=1000))
+            bars.loc[100, key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'IBM.*2023-05-22'):
+                evaluate_grid('sma_crossover', {'short_window': [5]}, {'IBM': bars}, Decimal('10000'))
+
+    def test_failed_ranking_is_not_a_rotation_into_cash(self):
+        from app.services.portfolio_backtester import PortfolioBacktestEngine
+
+        engine = PortfolioBacktestEngine('risk_parity', {}, Decimal('10000'))
+        dates = pd.bdate_range('2025-01-02', periods=180)
+        bars = pd.DataFrame(dict(time=dates, open=100, high=100, low=100, close=100, volume=1000))
+        with patch.object(engine.strategy, 'target_weights', side_effect=ValueError('invalid ranks')):
+            with self.assertRaisesRegex(ValueError, 'ranking failed.*2025-'):
+                engine.run({'IBM': bars, 'MSFT': bars})
+
+    def test_failed_signal_is_not_scored_as_a_hold(self):
+        from app.services.backtester import create_engine
+        from app.services.signal_portfolio_backtester import SignalPortfolioEngine
+
+        dates = pd.bdate_range('2025-01-02', periods=100)
+        bars = pd.DataFrame(dict(time=dates, open=100, high=100, low=100, close=100, volume=1000))
+        for engine, inputs in [(create_engine('dip_buy', {}, Decimal('10000')), ('IBM', bars)),
+                               (SignalPortfolioEngine('dip_buy', {}, Decimal('10000')), ({'IBM': bars},))]:
+            with self.subTest(engine=type(engine).__name__), patch.object(
+                    engine.strategy, 'generate_signal', side_effect=ValueError('indicator failed')) as signal:
+                with self.assertRaisesRegex(ValueError, 'IBM.*2025-'):
+                    engine.run(*inputs)
+                signal.assert_called_once()
+
+
+class EarningsSimulationTests(unittest.TestCase):
+    def test_reports_below_threshold_still_count_as_coverage(self):
+        from app.services.event_backtester import EventBacktestEngine
+
+        bars = pd.DataFrame({'time': pd.bdate_range('2025-01-06', periods=40), 'open': 100, 'close': 100})
+        engine = EventBacktestEngine('pead', {}, Decimal('10000'))
+        report = {'quarter': '2024-12-31', 'surprise_pct': 0.001}
+        for events, expected in [([], 0), ([report, report], 1), ([dict(report, surprise_pct=float('nan'))], 0)]:
+            with self.subTest(events=events):
+                result = engine.run('IBM', bars, events)
+                self.assertEqual(result['trades'], [])
+                self.assertEqual(result['equity_curve'][-1]['earnings_coverage'], {
+                    'quarters': expected, 'report_lag_days': 28,
+                })
+
+    def test_old_and_overlapping_reports_are_not_replayed_later(self):
+        from app.services.event_backtester import EventBacktestEngine
+
+        bars = pd.DataFrame({'time': pd.bdate_range('2025-01-06', periods=40), 'open': 100, 'close': 100})
+        engine = EventBacktestEngine('pead', {'report_lag_days': 0, 'drift_days': 5}, Decimal('10000'))
+        def event(day):
+            return {'quarter': day, 'surprise_pct': 0.25}
+
+        old = engine.run('IBM', bars, [event('2022-09-30')])
+        self.assertEqual(old['trades'], [])
+        study = engine.run('IBM', bars, [event('2025-01-07'), event('2025-01-09'), event('2025-01-27')])
+        entries = [trade['entry_time'].date().isoformat() for trade in study['trades']]
+        self.assertEqual(entries, ['2025-01-08', '2025-01-28'])
+
+
+class OptionSimulationTests(unittest.TestCase):
+    def test_loss_reduces_available_collateral_for_later_cycles(self):
+        from app.services.options_backtester import OptionsBacktestEngine
+
+        bars = pd.DataFrame({'time': pd.bdate_range('2025-01-02', periods=95), 'close': 100.0})
+        bars.loc[65, 'close'] = 60
+        for kind in ('covered_call', 'cash_secured_put'):
+            with self.subTest(kind=kind):
+                params = {'cycle_days': 10, 'dte': 7, 'otm_pct': 0.05}
+                study = OptionsBacktestEngine(kind, params, Decimal('10000')).run('IBM', bars)
+                self.assertEqual(len(study['trades']), 1)
+                self.assertLess(study['final_equity'], 7000)
+                self.assertEqual(len(study['equity_curve']), 35)
+
+    def test_invalid_assumptions_are_not_replaced_with_other_models(self):
+        from app.services.options_backtester import OptionsBacktestEngine
+
+        for params in ({'dte': 0}, {'dte': 14.5}, {'cycle_days': 1}, {'otm_pct': 1}, {'iv': -0.01},
+                       {'iv': True}, {'risk_free': float('inf')}, {'wrong_key': 2}):
+            with self.subTest(params=params), self.assertRaises(ValueError):
+                OptionsBacktestEngine('cash_secured_put', params, Decimal('10000'))
+
+    def test_invalid_closes_do_not_create_artificial_returns(self):
+        from app.services.options_backtester import OptionsBacktestEngine
+
+        for invalid in (0, float('nan'), float('inf'), -1):
+            bars = pd.DataFrame({'time': pd.bdate_range('2025-01-02', periods=100), 'close': 100.0})
+            bars.loc[64, 'close'] = invalid
+            with self.subTest(close=invalid), self.assertRaisesRegex(ValueError, 'close'):
+                OptionsBacktestEngine('covered_call', {}, Decimal('10000')).run('IBM', bars)
+
+    def test_unexpired_option_retains_time_value_at_the_end(self):
+        from app.services.options_backtester import OptionsBacktestEngine
+
+        bars = pd.DataFrame({'time': pd.bdate_range('2025-01-02', periods=65), 'close': 100.0})
+        for kind in ('covered_call', 'cash_secured_put'):
+            params = {'iv': 0.3, 'risk_free': 0, 'otm_pct': 0, 'dte': 30}
+            study = OptionsBacktestEngine(kind, params, Decimal('10000')).run('IBM', bars)
+            self.assertEqual(study['equity_curve'][0]['equity'], 10000)
+            self.assertGreater(study['final_equity'], 10000)
+            self.assertLess(study['final_equity'], 10100)
+            self.assertIn('mark-to-model', study['trades'][0]['reason'])
+
+    def test_contracts_require_cash_for_the_stock_or_strike(self):
+        from app.services.options_backtester import OptionsBacktestEngine
+
+        bars = pd.DataFrame({'time': pd.bdate_range('2025-01-02', periods=120), 'close': 100.0})
+        for kind in ('covered_call', 'cash_secured_put'):
+            with self.subTest(kind=kind):
+                study = OptionsBacktestEngine(kind, {'otm_pct': 0.05}, Decimal('9000')).run('IBM', bars)
+                self.assertEqual(study['trades'], [])
+                self.assertEqual(study['final_equity'], Decimal('9000'))
+                funded = OptionsBacktestEngine(kind, {'otm_pct': 0.05}, Decimal('10000')).run('IBM', bars)
+                self.assertEqual(funded['trades'][0]['qty'], 100)
+
+
 class DrawdownTests(unittest.TestCase):
     def test_peak_and_trough_survive_chart_sampling_and_recovery(self):
         from app.services.backtest_metrics import settle_curve, stored_curve
@@ -30,6 +151,17 @@ class DrawdownTests(unittest.TestCase):
 
 
 class OptimizerTests(unittest.TestCase):
+    def test_every_grid_combination_has_ordered_signal_thresholds(self):
+        spec = dict(name='Study', symbols=['IBM'], start_date='2023-01-01', end_date='2024-01-01')
+        for strategy, grid in [('macd_crossover', {'fast_period': [8, 26]}),
+                               ('macd_crossover', {'fast_period': [8, 15], 'slow_period': [12, 26]}),
+                               ('rsi_mean_reversion', {'oversold': [20, 70]}),
+                               ('rsi_mean_reversion', {'overbought': [101]})]:
+            with self.subTest(grid=grid), self.assertRaises(ValidationError):
+                OptimizerCreate(**spec, strategy_type=strategy, param_grid=grid)
+        OptimizerCreate(**spec, strategy_type='macd_crossover', param_grid={'fast_period': [8, 12]})
+        OptimizerCreate(**spec, strategy_type='rsi_mean_reversion', param_grid={'overbought': [65, 75]})
+
     def test_longest_lookback_sets_one_scoring_window(self):
         dates = pd.bdate_range('2023-01-02', periods=300, tz='America/New_York')
         prices = [100 + abs(index % 40 - 20) for index in range(len(dates))]
@@ -227,6 +359,101 @@ class BenchmarkApiTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get(self.url)
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("excess_pp", response.json())
+
+
+class BacktestCoverageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_earnings_data_is_not_published_as_zero_return(self):
+        from app import tasks
+
+        dates = pd.bdate_range('2025-01-06', periods=40, tz='America/New_York')
+        bars = pd.DataFrame(dict(time=dates, open=100, high=100, low=100, close=100, volume=1000))
+        run = SimpleNamespace(id=uuid4(), strategy_type='pead', params={}, initial_capital=Decimal('10000'),
+                              start_date=dates[0], end_date=dates[-1], symbols=['IBM'])
+        db = AsyncMock()
+        db.__aenter__.return_value = db
+        db.execute.return_value = SimpleNamespace(scalar_one_or_none=lambda: run)
+        with patch.object(tasks, 'AsyncSessionLocal', return_value=db), patch.object(tasks, 'fetch_and_store_bars'), \
+                patch.object(tasks, 'get_bars_df', return_value=bars), patch.object(tasks, 'ws_emit') as emit, \
+                patch('app.services.fundamentals.get_earnings_surprise', return_value={'history': []}):
+            self.assertEqual((await tasks.run_backtest(run.id))['status'], 'failed')
+            self.assertIn('no usable earnings', run.error)
+            emit.assert_not_called()
+
+    async def test_trade_export_distinguishes_break_even_from_unknown(self):
+        import csv
+        import io
+        from app.api.analytics import export_backtest_csv
+
+        db = AsyncMock()
+        rows = [SimpleNamespace(symbol='IBM', side=SimpleNamespace(value='buy'),
+                                entry_time=pd.Timestamp('2025-01-02'), exit_time=pd.Timestamp('2025-01-03'),
+                                entry_price=100, exit_price=100, qty=1, pnl=value, pnl_pct=value, reason='trim')
+                for value in (Decimal('0'), None)]
+        db.execute.return_value = SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+        response = await export_backtest_csv(uuid4(), db, 'fixture')
+        exported = list(csv.DictReader(io.StringIO(response.body.decode())))
+        self.assertEqual([(row['pnl'], row['pnl_pct']) for row in exported], [('0', '0'), ('', '')])
+
+    async def test_requested_dates_include_both_exchange_sessions(self):
+        from app import tasks
+
+        for symbol, zone, strategy in [('IBM', 'America/New_York', 'dip_buy'), ('INFY.NS', 'Asia/Kolkata', 'dip_buy'),
+                           ('IBM', 'America/New_York', 'covered_call')]:
+            dates = pd.bdate_range('2024-01-01', periods=160, tz=zone).tz_convert('UTC')
+            bars = pd.DataFrame(dict(time=dates, open=100, high=100, low=100, close=100, volume=1000000))
+            run = SimpleNamespace(id=uuid4(), strategy_type=strategy, params={}, initial_capital=Decimal('10000'),
+                                  start_date=pd.Timestamp('2024-04-01', tz='UTC'),
+                                  end_date=pd.Timestamp('2024-06-28', tz='UTC'), symbols=[symbol])
+            db = AsyncMock()
+            db.__aenter__.return_value = db
+            db.execute.return_value = SimpleNamespace(scalar_one_or_none=lambda: run)
+            db.add = list().append
+            def query(db, symbol, timeframe, start, end):
+                return bars[bars.time.between(start, end)].reset_index(drop=True)
+
+            with self.subTest(symbol=symbol, strategy=strategy), patch.object(tasks, 'AsyncSessionLocal', return_value=db), \
+                    patch.object(tasks, 'fetch_and_store_bars'), patch.object(tasks, 'ws_emit'), \
+                    patch.object(tasks, 'get_bars_df', side_effect=query):
+                self.assertEqual((await tasks.run_backtest(run.id))['status'], 'completed')
+                labels = [pd.Timestamp(point['t']).tz_convert(zone).date().isoformat() for point in run.equity_curve]
+                self.assertEqual((labels[0], labels[-1]), ('2024-04-01', '2024-06-28'))
+                self.assertEqual(run.equity_curve[-1]['simulation_version'], 2)
+
+    async def test_missing_member_cannot_silently_change_a_portfolio(self):
+        from app import tasks
+
+        dates = pd.bdate_range('2024-01-01', periods=200, tz='America/New_York')
+        bars = pd.DataFrame(dict(time=dates, open=100, high=100, low=100, close=100, volume=1000000))
+        for strategy in ('risk_parity', 'dip_buy'):
+            run = SimpleNamespace(id=uuid4(), strategy_type=strategy, params={}, initial_capital=Decimal('10000'),
+                                  start_date=dates[100], end_date=dates[-1], symbols=['IBM', 'MSFT', 'MISSING'])
+            db = AsyncMock()
+            db.__aenter__.return_value = db
+            db.execute.return_value = SimpleNamespace(scalar_one_or_none=lambda: run)
+            db.add = list().append
+            with self.subTest(strategy=strategy), patch.object(tasks, 'AsyncSessionLocal', return_value=db), \
+                    patch.object(tasks, 'fetch_and_store_bars'), patch.object(tasks, 'ws_emit'), \
+                    patch.object(tasks, 'get_bars_df', side_effect=[bars, bars, bars.iloc[:0]]):
+                result = await tasks.run_backtest(run.id)
+                self.assertEqual(result['status'], 'failed')
+                self.assertIn('MISSING', run.error)
+
+    async def test_incompatible_baskets_never_enter_the_queue(self):
+        app = FastAPI()
+        app.include_router(backtests.router)
+        db = AsyncMock()
+        db.add = lambda record: self.fail('Invalid study reached persistence')
+        app.dependency_overrides[backtests.get_db] = lambda: db
+        app.dependency_overrides[backtests.require_admin] = lambda: 'fixture'
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://fixture') as client:
+            for strategy, symbols in [('covered_call', ['IBM', 'MSFT']), ('pead', ['IBM', 'MSFT']),
+                                      ('risk_parity', ['IBM']), ('dip_buy', ['IBM', ' ibm '])]:
+                with self.subTest(strategy=strategy):
+                    response = await client.post('/backtests', json={
+                        'name': 'Study', 'symbols': symbols, 'strategy_type': strategy,
+                        'start_date': '2024-01-01', 'end_date': '2025-01-01',
+                    })
+                    self.assertIn(response.status_code, (400, 422))
 
 
 class BacktestInputTests(unittest.TestCase):

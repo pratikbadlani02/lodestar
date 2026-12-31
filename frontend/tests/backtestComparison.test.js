@@ -6,16 +6,16 @@ const run = {
   start_date: '2025-01-01T00:00:00Z', end_date: '2025-01-04T00:00:00Z',
   symbols: ['IBM', 'MSFT'], initial_capital: '1000',
   equity_curve: [
-    { t: '2025-01-03T00:00:00Z', equity: '1100' },
-    { t: '2025-01-01T00:00:00Z', equity: 1000 },
-    { t: '2025-01-04T00:00:00Z', equity: 950 },
+    { t: '2025-01-03T05:00:00Z', equity: '1100' },
+    { t: '2025-01-01T05:00:00Z', equity: 1000 },
+    { t: '2025-01-04T05:00:00Z', equity: 950 },
   ],
 }
 
 test('aligns timestamps, retains unmatched observations and normalizes different starting balances', () => {
   const other = { ...run, initial_capital: '2000', equity_curve: [
-    { t: '2025-01-02T00:00:00Z', equity: 2000 },
-    { t: '2025-01-02T19:00:00-05:00', equity: 2100 },
+    { t: '2025-01-02T05:00:00Z', equity: 2000 },
+    { t: '2025-01-03T00:00:00-05:00', equity: 2100 },
   ] }
   assert.deepEqual(compareRuns(run, other).curve, [
     { time: Date.parse('2025-01-01'), A: 0, B: null },
@@ -23,6 +23,22 @@ test('aligns timestamps, retains unmatched observations and normalizes different
     { time: Date.parse('2025-01-03'), A: 10, B: 5 },
     { time: Date.parse('2025-01-04'), A: -5, B: null },
   ])
+})
+
+test('compares exchange sessions and reports uneven observed coverage', () => {
+  const india = { ...run, symbols: ['INFY.NS'], equity_curve: [
+    { t: '2025-01-01T18:30:00Z', equity: 1000 }, { t: '2025-01-02T18:30:00Z', equity: 1100 },
+  ] }
+  const us = { ...run, symbols: ['IBM'], equity_curve: [{ t: '2025-01-03T05:00:00Z', equity: 900 }] }
+  const result = compareRuns(india, us)
+  assert.deepEqual(result.curve, [
+    { time: Date.parse('2025-01-02'), A: 0, B: null },
+    { time: Date.parse('2025-01-03'), A: 10, B: -10 },
+  ])
+  assert.equal(result.shared, 1)
+  assert.equal(result.A.observations, 2)
+  assert.ok(result.warnings.includes('Different observed sessions'))
+  assert.ok(result.warnings.some(text => text.includes('currencies')))
 })
 
 test('reports costs relative to capital without deducting them again or treating unknown as free', () => {
@@ -44,6 +60,15 @@ test('identifies mismatched windows, universes and cost assumptions without gues
   const other = { ...first, symbols: ['IBM'], start_date: '2024-12-10', params: { ...first.params, slippage_bps: 8 } }
   assert.deepEqual(compareRuns(first, other).warnings, ['Different test windows', 'Different symbol sets', 'Different cost assumptions'])
   assert.ok(compareRuns(first, run).warnings.includes('Incomplete cost assumptions'))
+})
+
+test('warns before comparing old and corrected trade accounting', () => {
+  const updated = { ...run, equity_curve: run.equity_curve.map(point => ({ ...point })) }
+  updated.equity_curve.at(-1).simulation_version = 2
+  const comparison = compareRuns(run, updated)
+  assert.equal(comparison.A.legacy, true)
+  assert.equal(comparison.B.legacy, false)
+  assert.ok(comparison.warnings.some(text => text.includes('simulation versions')))
 })
 
 test('flags legacy curves that diverge from settled equity without rewriting observations', () => {

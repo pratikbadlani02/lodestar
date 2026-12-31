@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { ArrowLeft, BarChart3, GitCompare, RefreshCw } from 'lucide-react'
+import { ArrowLeft, BarChart3, Download, GitCompare, RefreshCw } from 'lucide-react'
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from 'recharts'
 import { api } from '../lib/api'
 import { chartColors, tooltipStyle } from '../lib/themeColors'
@@ -53,6 +53,7 @@ function RunDetail({ id }) {
   const completed = bt?.status === 'completed'
   const summary = completed ? summarizeRun(bt) : null
   const loss = bt?.equity_curve?.at(-1)?.drawdown_window
+  const earnings = bt?.equity_curve?.at(-1)?.earnings_coverage
   const session = stamp => exchangeDay(stamp, bt.symbols[0])
   const timeZone = marketOf(bt?.symbols?.[0]) === 'in' ? 'Asia/Kolkata' : 'America/New_York'
   const { points: curve, warning } = completed ? equityHistory(bt, timeZone) : { points: [] }
@@ -122,6 +123,17 @@ function RunDetail({ id }) {
             {loss ? `Maximum drawdown: peak at ${loss.peak ? session(loss.peak) : 'starting capital'}, trough on ${session(loss.trough)}.` : 'Peak and trough dates were not recorded for this simulation.'}
           </p>}
           <div className="text-xs text-ink-3">{costAssumptions(summary, ccy)}</div>
+          {bt.strategy_type === 'pead' && <Alert variant="warn" title="Estimated earnings dates">
+            {earnings ? `${earnings.quarters} reporting quarter(s) evaluated using quarter-end plus ${earnings.report_lag_days} calendar days.` : 'Report coverage was not recorded.'}
+            {' '}History may be partial. The estimated date can precede publication and introduce look-ahead bias.
+          </Alert>}
+          {summary.legacy ? <Alert variant="warn" title="Earlier simulation version">
+            Rerun before comparing. Earlier calculations may omit partial sales, exclude fees from trade returns, or settle options early.
+          </Alert> : <p className="text-xs text-ink-3">
+            {summary.options
+              ? 'Trade P/L % uses equity at the start of each cycle. Unexpired contracts close at model value. Cycles without enough collateral are skipped.'
+              : 'Trade P/L % uses net profit after costs divided by entry value. Each partial exit counts as a separate trade.'}
+          </p>}
           {bt.error && <Alert variant="error" title="Backtest error">{bt.error}</Alert>}
           {warning && <Alert variant="warn" title="Equity history incomplete">
             {curve.length ? `Chart closes at ${money(curve.at(-1).equity)}. Saved final equity is ${money(summary.final)}. Rerun before relying on this curve.` : 'No dated equity observations were saved.'}
@@ -230,6 +242,16 @@ export function BenchmarkResults({ result, label, portfolio = false }) {
 
 function TradeHistory({ id, count, ccy, money }) {
   const [trades, setTrades] = useState(null)
+  const [exporting, setExporting] = useState(false)
+  const [exportFailed, setExportFailed] = useState(false)
+
+  async function download() {
+    setExporting(true)
+    setExportFailed(false)
+    try { await api.exportBacktestCsv(id) }
+    catch { setExportFailed(true) }
+    finally { setExporting(false) }
+  }
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
@@ -250,12 +272,16 @@ function TradeHistory({ id, count, ccy, money }) {
       {count !== null && trades.length < count && <Alert variant="warn" title="Incomplete trade history">{trades.length} of {count} trade records available.</Alert>}
       {trades.length > 0 && (
         <Card className="overflow-hidden">
-          <SectionHeader title={`Trades (${trades.length})`} />
+          <SectionHeader title={`Trades (${trades.length})`} action={
+            <Button size="sm" icon={Download} disabled={exporting} onClick={download}>{exporting ? 'Exporting' : 'Export CSV'}</Button>
+          } />
+          {exportFailed && <Alert variant="error" title="Could not download trades">Try exporting again.</Alert>}
           <div className="overflow-auto max-h-96">
             <table className="w-full text-xs t-dense whitespace-nowrap">
               <thead className="sticky top-0 bg-surf-1/95 backdrop-blur z-10">
                 <tr>
                   <th className="text-left">Symbol</th>
+                  <th className="text-left">Side</th>
                   <th className="text-left">Entry</th>
                   <th className="text-left">Exit</th>
                   <th className="text-right">Entry {ccy}</th>
@@ -263,14 +289,16 @@ function TradeHistory({ id, count, ccy, money }) {
                   <th className="text-right">Qty</th>
                   <th className="text-right">P/L</th>
                   <th className="text-right">P/L %</th>
+                  <th className="text-left">Reason</th>
                 </tr>
               </thead>
               <tbody>
                 {trades.map((trade, index) => (
                   <tr key={trade.id ?? index}>
                     <td className="font-mono font-semibold">{trade.symbol}</td>
-                    <td className="font-mono text-ink-3">{trade.entry_time?.slice(0, 10) ?? '—'}</td>
-                    <td className="font-mono text-ink-3">{trade.exit_time?.slice(0, 10) ?? '—'}</td>
+                    <td className="uppercase">{trade.side ?? 'N/A'}</td>
+                    <td className="font-mono text-ink-3">{exchangeDay(trade.entry_time, trade.symbol) ?? 'N/A'}</td>
+                    <td className="font-mono text-ink-3">{exchangeDay(trade.exit_time, trade.symbol) ?? 'N/A'}</td>
                     <td className="text-right font-mono tabular">{money(trade.entry_price)}</td>
                     <td className="text-right font-mono tabular">{money(trade.exit_price)}</td>
                     <td className="text-right font-mono tabular">{Number(trade.qty).toLocaleString(undefined, { maximumFractionDigits: 8 })}</td>
@@ -280,6 +308,7 @@ function TradeHistory({ id, count, ccy, money }) {
                     <td className={`text-right font-mono tabular ${trade.pnl_pct > 0 ? 'text-up' : trade.pnl_pct < 0 ? 'text-down' : ''}`}>
                       {percent(trade.pnl_pct)}
                     </td>
+                    <td className="text-ink-3">{trade.reason ?? 'N/A'}</td>
                   </tr>
                 ))}
               </tbody>

@@ -12,6 +12,7 @@ import asyncio
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from sqlalchemy import select
@@ -38,6 +39,7 @@ from app.services.market_data import fetch_and_store_bars, get_bars_df
 from app.services.optimizer import run_optimization
 from app.services.position_monitor import monitor_positions
 from app.services.backtest_metrics import stored_curve
+from app.services.market_data import validate_study_bars
 from app.services.websocket import emit as ws_emit
 from app.strategies.base import SignalType
 from app.strategies.registry import get_strategy
@@ -483,37 +485,43 @@ async def run_backtest(backtest_id: UUID) -> dict:
         bt.status = BacktestStatus.RUNNING
         await db.commit()
 
+        async def load_history(symbol, fetch_start):
+            await fetch_and_store_bars(db, symbol=symbol, timeframe='1Day', start=fetch_start)
+            frame = await get_bars_df(db, symbol=symbol, timeframe='1d', start=fetch_start, end=eval_until)
+            if not frame.empty:
+                validate_study_bars(symbol, frame, zone.key)
+            return frame
+
+        async def load_basket(required_bars):
+            fetch_start = eval_from - timedelta(days=max(60, int(required_bars * 1.6) + 10))
+            data = {}
+            common = None
+            for symbol in bt.symbols:
+                frame = await load_history(symbol, fetch_start)
+                dates = pd.to_datetime(frame['time'], utc=True)
+                sessions = set(dates[dates >= eval_from])
+                if len(sessions) < 50:
+                    raise ValueError(f'{symbol}: only {len(sessions)} of 50 required sessions. Check the symbol or extend the window.')
+                common = sessions if common is None else common & sessions
+                data[symbol] = frame
+            if len(data) < 2 or not common or len(common) < 50:
+                raise ValueError('Portfolio studies require 50 shared sessions across all requested symbols.')
+            return data
+
         try:
+            zone = ZoneInfo(meta(detect_market(bt.symbols[0]))['timezone'])
+            eval_from = datetime.combine(bt.start_date.date(), datetime.min.time(), zone).astimezone(timezone.utc)
+            eval_until = datetime.combine(bt.end_date.date(), datetime.max.time(), zone).astimezone(timezone.utc)
             # ── Cross-sectional (portfolio) strategies: separate engine that
             #    ranks the whole basket and rotates capital (true sector rotation).
             from app.strategies.cross_sectional import CROSS_SECTIONAL_REGISTRY, get_xs_strategy
             if bt.strategy_type in CROSS_SECTIONAL_REGISTRY:
                 from app.services.portfolio_backtester import PortfolioBacktestEngine
-                data: dict = {}
-                # Ranking needs 70-110 bars of history: load warm-up before start_date and
-                # trade only from start_date (without it these strategies sat out the first
-                # third to half of a one-year backtest).
-                warm_days = int(get_xs_strategy(bt.strategy_type, bt.params).required_bars * 1.6) + 10
-                fetch_start = bt.start_date - timedelta(days=max(60, warm_days))
-                eval_from = pd.Timestamp(bt.start_date)
-                eval_from = eval_from.tz_localize("UTC") if eval_from.tzinfo is None else eval_from.tz_convert("UTC")
-                for symbol in bt.symbols:
-                    await fetch_and_store_bars(db, symbol=symbol, timeframe="1Day", start=fetch_start)
-                    df = await get_bars_df(
-                        db, symbol=symbol, timeframe="1d",
-                        start=fetch_start, end=bt.end_date,
-                    )
-                    if int((pd.to_datetime(df["time"], utc=True) >= eval_from).sum()) >= 50:
-                        data[symbol] = df
-                if len(data) < 2:
-                    bt.status = BacktestStatus.FAILED
-                    bt.error = "Cross-sectional backtest needs ≥2 symbols with data"
-                    await db.commit()
-                    return {"status": "failed"}
+                data = await load_basket(get_xs_strategy(bt.strategy_type, bt.params).required_bars)
 
                 engine = PortfolioBacktestEngine(bt.strategy_type, bt.params, bt.initial_capital,
                                                  **CostModel.from_params(bt.params).engine_kwargs())
-                res = await asyncio.to_thread(lambda: engine.run(data, eval_start=bt.start_date))
+                res = await asyncio.to_thread(lambda: engine.run(data, eval_start=eval_from))
                 for t in res["trades"]:
                     db.add(BacktestTrade(backtest_id=bt.id, **t))
                 bt.status = BacktestStatus.COMPLETED
@@ -557,11 +565,13 @@ async def run_backtest(backtest_id: UUID) -> dict:
             if bt.strategy_type in OPTIONS_REGISTRY:
                 from app.services.options_backtester import OptionsBacktestEngine
                 sym = bt.symbols[0]
-                await fetch_and_store_bars(db, symbol=sym, timeframe="1Day", start=bt.start_date - timedelta(days=60))
-                df = await get_bars_df(db, symbol=sym, timeframe="1d", start=bt.start_date, end=bt.end_date)
-                if len(df) < 65:
-                    bt.status = BacktestStatus.FAILED; bt.error = "Not enough data"; await db.commit(); return {"status": "failed"}
                 engine = OptionsBacktestEngine(bt.strategy_type, bt.params, bt.initial_capital)
+                fetch_start = eval_from - timedelta(days=engine.required_bars * 2)
+                df = await load_history(sym, fetch_start)
+                prior = int((pd.to_datetime(df['time'], utc=True) < eval_from).sum())
+                if prior < engine.required_bars or len(df) - prior < 5:
+                    raise ValueError(f'{sym}: options require {engine.required_bars} prior sessions and 5 simulation sessions.')
+                df = df.iloc[prior - engine.required_bars:]
                 res = await asyncio.to_thread(lambda: engine.run(sym, df))
                 await _persist(res)
                 return {"status": "completed", "return_pct": float(bt.total_return_pct)}
@@ -572,8 +582,7 @@ async def run_backtest(backtest_id: UUID) -> dict:
                 from app.services.event_backtester import EventBacktestEngine
                 from app.services.fundamentals import get_earnings_surprise
                 sym = bt.symbols[0]
-                await fetch_and_store_bars(db, symbol=sym, timeframe="1Day", start=bt.start_date - timedelta(days=60))
-                df = await get_bars_df(db, symbol=sym, timeframe="1d", start=bt.start_date, end=bt.end_date)
+                df = await load_history(sym, eval_from)
                 if len(df) < 10:
                     bt.status = BacktestStatus.FAILED; bt.error = "Not enough data"; await db.commit(); return {"status": "failed"}
                 surp = await get_earnings_surprise(sym)
@@ -581,6 +590,8 @@ async def run_backtest(backtest_id: UUID) -> dict:
                 engine = EventBacktestEngine(bt.strategy_type, bt.params, bt.initial_capital,
                                              **CostModel.from_params(bt.params).engine_kwargs())
                 res = await asyncio.to_thread(lambda: engine.run(sym, df, events))
+                if not res['equity_curve'][-1]['earnings_coverage']['quarters']:
+                    raise ValueError(f'{sym}: no usable earnings surprises with a following session in this window.')
                 await _persist(res)
                 return {"status": "completed", "return_pct": float(bt.total_return_pct)}
 
@@ -591,23 +602,10 @@ async def run_backtest(backtest_id: UUID) -> dict:
             from app.strategies.registry import STRATEGY_REGISTRY as _REG
             if bt.strategy_type in _REG and len(bt.symbols) > 1:
                 from app.services.signal_portfolio_backtester import SignalPortfolioEngine
-                data: dict = {}
-                # Load indicator warm-up before start_date (as the single-symbol path does) so
-                # trading starts on start_date instead of wasting the first `required_bars` bars.
-                warm_days = int(get_strategy(bt.strategy_type, bt.params).required_bars * 1.6) + 10
-                fetch_start = bt.start_date - timedelta(days=max(60, warm_days))
-                eval_from = pd.Timestamp(bt.start_date)
-                eval_from = eval_from.tz_localize("UTC") if eval_from.tzinfo is None else eval_from.tz_convert("UTC")
-                for symbol in bt.symbols:
-                    await fetch_and_store_bars(db, symbol=symbol, timeframe="1Day", start=fetch_start)
-                    sdf = await get_bars_df(db, symbol=symbol, timeframe="1d", start=fetch_start, end=bt.end_date)
-                    if int((pd.to_datetime(sdf["time"], utc=True) >= eval_from).sum()) >= 50:
-                        data[symbol] = sdf
-                if len(data) < 2:
-                    bt.status = BacktestStatus.FAILED; bt.error = "Need ≥2 symbols with data"; await db.commit(); return {"status": "failed"}
+                data = await load_basket(get_strategy(bt.strategy_type, bt.params).required_bars)
                 engine = SignalPortfolioEngine(bt.strategy_type, bt.params, bt.initial_capital,
                                                **CostModel.from_params(bt.params).engine_kwargs())
-                res = await asyncio.to_thread(lambda: engine.run(data, eval_start=bt.start_date))
+                res = await asyncio.to_thread(lambda: engine.run(data, eval_start=eval_from))
                 await _persist(res)
                 return {"status": "completed", "return_pct": float(bt.total_return_pct)}
 
@@ -616,10 +614,8 @@ async def run_backtest(backtest_id: UUID) -> dict:
             # only from start_date. Without it the first N bars were thrown away.
             warmup_days = int(get_strategy(bt.strategy_type, bt.params).required_bars * 1.6) + 10
             symbol, = bt.symbols
-            fetch_start = bt.start_date - timedelta(days=max(60, warmup_days))
-            await fetch_and_store_bars(db, symbol=symbol, timeframe="1Day", start=fetch_start)
-            df = await get_bars_df(db, symbol=symbol, timeframe="1d", start=fetch_start, end=bt.end_date)
-            eval_from = pd.to_datetime(bt.start_date, utc=True)
+            fetch_start = eval_from - timedelta(days=max(60, warmup_days))
+            df = await load_history(symbol, fetch_start)
             if df.empty or int((pd.to_datetime(df["time"], utc=True) >= eval_from).sum()) < 50:
                 bt.status = BacktestStatus.FAILED
                 bt.error = "No symbols had sufficient data"
@@ -627,7 +623,7 @@ async def run_backtest(backtest_id: UUID) -> dict:
                 return {"status": "failed"}
 
             engine = create_engine(strategy_type=bt.strategy_type, params=bt.params, initial_capital=bt.initial_capital)
-            res = await asyncio.to_thread(engine.run, symbol=symbol, df=df, eval_start=bt.start_date)
+            res = await asyncio.to_thread(engine.run, symbol=symbol, df=df, eval_start=eval_from)
             await _persist(res)
             return {"status": "completed", "return_pct": float(bt.total_return_pct)}
 

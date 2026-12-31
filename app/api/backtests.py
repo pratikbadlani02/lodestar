@@ -2,6 +2,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +16,7 @@ from app.services.backtest_metrics import compare_benchmark, session_equity
 from app.services.costs import COST_PARAM_KEYS, CostModel
 from app.services.event_backtester import EVENT_REGISTRY
 from app.services.market_data import benchmark_closes
-from app.services.options_backtester import OPTIONS_REGISTRY
+from app.services.options_backtester import OPTIONS_REGISTRY, OptionAssumptions
 from app.strategies.cross_sectional import CROSS_SECTIONAL_REGISTRY
 from app.strategies.registry import STRATEGY_REGISTRY
 
@@ -33,6 +34,13 @@ async def create_backtest(
             and payload.strategy_type not in OPTIONS_REGISTRY
             and payload.strategy_type not in EVENT_REGISTRY):
         raise HTTPException(status_code=400, detail="Unknown strategy_type.")
+    if len(set(payload.symbols)) != len(payload.symbols):
+        raise HTTPException(400, 'Each backtest symbol must be unique.')
+    if payload.strategy_type in OPTIONS_REGISTRY or payload.strategy_type in EVENT_REGISTRY:
+        if len(payload.symbols) != 1:
+            raise HTTPException(400, 'This strategy requires exactly one symbol.')
+    if payload.strategy_type in CROSS_SECTIONAL_REGISTRY and len(payload.symbols) < 2:
+        raise HTTPException(400, 'Portfolio ranking requires at least two symbols.')
     if payload.end_date <= payload.start_date:
         raise HTTPException(status_code=400, detail="end_date must be after start_date")
     # Reject bad cost settings now (400) instead of failing later in the background task.
@@ -43,11 +51,20 @@ async def create_backtest(
     if payload.strategy_type in OPTIONS_REGISTRY and any(payload.params.get(k) not in (None, "") for k in COST_PARAM_KEYS):
         raise HTTPException(status_code=400, detail="Options backtests don't model slippage or commission yet; remove those settings.")
 
+    if payload.strategy_type in OPTIONS_REGISTRY:
+        try:
+            params = OptionAssumptions.model_validate(payload.params).model_dump()
+        except ValidationError as exc:
+            issue = exc.errors()[0]
+            raise HTTPException(400, f"{issue['loc'][0]}: {issue['msg']}") from exc
+    else:
+        params = {**payload.params, **costs.engine_kwargs()}
+
     bt = Backtest(
         name=payload.name,
         strategy_type=payload.strategy_type,
         symbols=[s.upper() for s in payload.symbols],
-        params=payload.params if payload.strategy_type in OPTIONS_REGISTRY else {**payload.params, **costs.engine_kwargs()},
+        params=params,
         start_date=payload.start_date,
         end_date=payload.end_date,
         initial_capital=payload.initial_capital,

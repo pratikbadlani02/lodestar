@@ -142,12 +142,28 @@ and event-driven engines (see `CLAUDE.md` for the routing). Except for options, 
 **Compare Backtests** plots percentage returns from each run's starting capital against actual dates.
 The table shows costs already included in the result, both in the instrument's currency and as a share of
 starting capital. Do not subtract them again. Differences in dates, symbols or cost assumptions are flagged.
-New runs save resolved costs and use the settled closing balance for the final chart point. Older runs are
-not rewritten; rerun them when the chart endpoint differs from final equity or cost settings are missing.
+The chart aligns exchange-local dates and shows the overlap of saved observations, which can be
+less than the requested window. Cross-currency returns exclude exchange-rate changes.
+**Rerun older simulations before comparing them.** New results carry simulation version 2. Earlier
+results are unchanged and may omit partial sales, exclude commissions from trade percentages,
+or overstate option returns. Each partial exit now counts separately. Equity trade returns divide
+net P/L by entry notional. Trade CSV exports preserve zero P/L and leave unknown values blank.
 
 Use separate simulations for US and Indian symbols. Each run has one cash balance, with no USD/INR
 conversion. Starting capital must be positive with at most two decimal places. Blank fee fields use
 server defaults; enter zero for an explicit zero charge. Options simulations exclude these fees.
+Multi-symbol studies require at least 50 shared evaluation sessions across all requested names.
+Invalid daily prices, inconsistent ranges or calculation failures stop the study.
+
+**Options** use one underlying and Black-Scholes model prices, not historical quotes. Each cycle
+needs enough current cash to buy 100 shares per covered call or cover 100 times the put strike.
+The first 60 sessions of history are loaded before the requested window. Tenor is in calendar days;
+the opening cadence is in trading sessions. Unexpired obligations close at model value. Trade return
+uses equity at the start of the cycle. No early exercise, dividends or execution costs are modeled.
+
+**Earnings drift** uses one symbol and estimates announcement dates from quarter-end plus a lag.
+The estimate can precede publication. Check the reported quarter count: provider history can be
+partial. No usable reports means insufficient data, not a zero return.
 
 **Profitable runs** is the share of completed runs with a recorded return above zero, among recent
 runs with recorded returns. It is not the win rate of individual trades. A run with no trades has no
@@ -161,7 +177,9 @@ return in percentage points. Check the matched session count: this window may om
 results, including the change from initial capital to the first close. Benchmark returns exclude
 reinvested dividends and trading costs. They are not total returns or risk-adjusted alpha.
 
-**Strategy Lab → Optimizer** ranks parameter trials using the first 80% of common daily sessions.
+**Strategy Lab → Optimizer** reserves the first 80% of common daily sessions for warm-up and training.
+All candidates exclude the same warm-up based on the longest lookback in the grid. At least 20
+scored sessions must remain. Check the reported scoring dates and sample size before comparing trials.
 Only the winning parameters are tested on the last 20%, starting in cash with prior bars available
 for indicators. Training and holdout returns cover different durations. Repeating the search after
 seeing the holdout can overfit it. Older runs have no recorded holdout. This is a single split, not

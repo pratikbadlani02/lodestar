@@ -44,7 +44,18 @@ async function request(method, path, body) {
     err.status = res.status; err.detail = detail; throw err
   }
   if (res.status === 204) return null
+  if (res.headers.get('content-type')?.startsWith('text/csv')) return res.blob()
   return res.json()
+}
+
+async function downloadCsv(path, filename) {
+  const data = await request('GET', path)
+  const url = URL.createObjectURL(data)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export const DEFAULT_LIST_ID = 'default'
@@ -115,8 +126,8 @@ export const api = {
   createOptimizerRun: (d) => request('POST', '/optimizer', d),
   getOptimizerRun: (id) => request('GET', `/optimizer/${id}`),
 
-  exportOrdersCsv: () => window.open(`${BASE}/export/orders.csv`, '_blank'),
-  exportBacktestCsv: (id) => window.open(`${BASE}/export/backtest/${id}/trades.csv`, '_blank'),
+  exportOrdersCsv: () => downloadCsv('/export/orders.csv', 'orders.csv'),
+  exportBacktestCsv: (id) => downloadCsv(`/export/backtest/${id}/trades.csv`, `backtest_${id}.csv`),
 
   // ── v3 Webull features ────────────────────────────────────────
   // The side-panel list ("Default") lives in this browser, not the database. It is added to the lists for

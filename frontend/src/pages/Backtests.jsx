@@ -371,6 +371,7 @@ function CreateBacktestModal({ seed, onClose, onCreated }) {
   const [paramsErr, setParamsErr] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const strategy = types.find(item => item.name === strategyType)
+  const singleSymbol = strategy?.options || strategy?.event
   const tickers = symbols.split(',').map(symbol => symbol.trim().toUpperCase()).filter(Boolean)
   const currency = currencySymbolOf(tickers[0])
   const mixedCurrency = tickers.some(symbol => currencySymbolOf(symbol) !== currency)
@@ -408,6 +409,9 @@ function CreateBacktestModal({ seed, onClose, onCreated }) {
     setErr(null); setParamsErr(null)
     if (!name.trim()) return setErr('Enter a backtest name.')
     if (!tickers.length) return setErr('Enter at least one symbol.')
+    if (new Set(tickers).size !== tickers.length) return setErr('Each backtest symbol must be unique.')
+    if (singleSymbol && tickers.length !== 1) return setErr('This strategy requires exactly one symbol.')
+    if (strategy.portfolio && tickers.length < 2) return setErr('Portfolio ranking requires at least two symbols.')
     if (mixedCurrency) return setErr('Use separate simulations for US and Indian symbols. Currency conversion is not modeled.')
     if (endDate <= startDate) return setErr('End date must be after the start date.')
     let parsedParams
@@ -468,17 +472,18 @@ function CreateBacktestModal({ seed, onClose, onCreated }) {
         {typesFailed && <Alert variant="error" title="Strategies unavailable">
           <Button type="button" icon={RefreshCw} onClick={() => { setTypesFailed(false); setAttempt(value => value + 1) }}>Retry</Button>
         </Alert>}
-        <FormField label="Symbols" htmlFor="backtest-symbols" hint="Comma-separated tickers">
+        <FormField label={singleSymbol ? 'Symbol' : 'Symbols'} htmlFor="backtest-symbols" hint={singleSymbol ? 'One underlying only' : strategy?.portfolio ? 'Two or more distinct tickers' : 'Comma-separated tickers'}>
           <Input id="backtest-symbols" mono className="uppercase" value={symbols} onChange={(e) => setSymbols(e.target.value)} required />
         </FormField>
         <div className="grid grid-cols-2 gap-3">
           <FormField label="Start" htmlFor="backtest-start"><Input id="backtest-start" mono type="date" required value={startDate} onChange={(e) => setStartDate(e.target.value)} /></FormField>
           <FormField label="End" htmlFor="backtest-end"><Input id="backtest-end" mono type="date" required value={endDate} onChange={(e) => setEndDate(e.target.value)} /></FormField>
         </div>
+        {strategy?.event && <Alert variant="warn">Earnings dates are estimates based on quarter-end plus a fixed lag. A surprise may not have been public on the modeled date.</Alert>}
         <FormField label={`Initial Capital (${currency})`} htmlFor="backtest-capital">
           <Input id="backtest-capital" mono type="number" required min="0.01" step="0.01" value={capital} onChange={(e) => setCapital(e.target.value)} />
         </FormField>
-        {strategy?.options ? <Alert>Options simulations exclude slippage and commissions.</Alert> : (
+        {strategy?.options ? <Alert>Black-Scholes model prices, not historical option quotes. Each contract requires cash for 100 shares or the full put strike obligation. No slippage or commissions.</Alert> : (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <FormField label="Slippage (bps)" htmlFor="backtest-slippage">
             <Input id="backtest-slippage" mono type="number" min="0" max="500" step="any" placeholder="Server default" value={slippage} onChange={(e) => setSlippage(e.target.value)} />
