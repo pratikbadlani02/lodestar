@@ -20,6 +20,10 @@ class AlpacaError(Exception):
     pass
 
 
+class OrderRefused(AlpacaError):
+    """The broker explicitly declined the order before execution."""
+
+
 class AlpacaBroker:
     """
     Async HTTP client for Alpaca REST API.
@@ -102,9 +106,25 @@ class AlpacaBroker:
             payload["extended_hours"] = True
 
         r = await c.post(f"{self.base}/v2/orders", json=payload)
+        if r.status_code in (400, 401, 403, 422):
+            message = str(r.json().get("message") or "").lower()
+            if message and not any(term in message for term in ("client_order_id", "client order id", "duplicate", "already exists")):
+                raise OrderRefused(f"Order refused: {r.status_code}")
         if r.status_code not in (200, 201):
-            raise AlpacaError(f"submit_order failed: {r.status_code} {r.text}")
+            raise AlpacaError(f"submit_order failed: {r.status_code}")
         return r.json()
+
+    async def lookup_order(self, broker_order_id: str | None, client_order_id: str) -> dict[str, Any] | None:
+        client = await self._get_client()
+        if broker_order_id:
+            response = await client.get(f"{self.base}/v2/orders/{broker_order_id}")
+        else:
+            response = await client.get(f"{self.base}/v2/orders:by_client_order_id", params={"client_order_id": client_order_id})
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise AlpacaError(f"Order lookup failed: {response.status_code}")
+        return response.json()
 
     async def cancel_order(self, order_id: str) -> None:
         c = await self._get_client()
@@ -112,11 +132,23 @@ class AlpacaBroker:
         if r.status_code not in (204, 200):
             raise AlpacaError(f"cancel_order failed: {r.status_code} {r.text}")
 
+    async def has_open_orders(self) -> bool:
+        client = await self._get_client()
+        response = await client.get(f"{self.base}/v2/orders", params={"status": "open", "limit": 1})
+        if response.status_code != 200:
+            raise AlpacaError("Could not verify open orders")
+        items = response.json()
+        if not isinstance(items, list):
+            raise AlpacaError("Invalid open orders response")
+        return bool(items)
+
     async def cancel_all_orders(self) -> None:
         c = await self._get_client()
         r = await c.delete(f"{self.base}/v2/orders")
         if r.status_code not in (207, 200, 204):
             raise AlpacaError(f"cancel_all failed: {r.status_code} {r.text}")
+        if r.status_code == 207 and any(not 200 <= int(item["status"]) < 300 for item in r.json()):
+            raise AlpacaError("Some cancellation requests failed")
 
     async def close_all_positions(self, cancel_orders: bool = True) -> list[dict]:
         c = await self._get_client()

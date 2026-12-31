@@ -34,7 +34,7 @@ async def create_backtest(
         raise HTTPException(status_code=400, detail="end_date must be after start_date")
     # Reject bad cost settings now (400) instead of failing later in the background task.
     try:
-        CostModel.from_params(payload.params)
+        costs = CostModel.from_params(payload.params)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if payload.strategy_type in OPTIONS_REGISTRY and any(payload.params.get(k) not in (None, "") for k in COST_PARAM_KEYS):
@@ -44,7 +44,7 @@ async def create_backtest(
         name=payload.name,
         strategy_type=payload.strategy_type,
         symbols=[s.upper() for s in payload.symbols],
-        params=payload.params,
+        params=payload.params if payload.strategy_type in OPTIONS_REGISTRY else {**payload.params, **costs.engine_kwargs()},
         start_date=payload.start_date,
         end_date=payload.end_date,
         initial_capital=payload.initial_capital,

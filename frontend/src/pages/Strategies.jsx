@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { toast } from '../lib/toast'
-import { useStore, selectStrategies, selectStrategiesLoaded } from '../lib/store'
+import { useStore, selectControl, selectHealth, selectStrategies, selectStrategiesLoaded } from '../lib/store'
 import {
   PageShell, PageHeader, Card, Button, IconButton, Modal,
   Input, Select, Textarea, FormField, Alert, StatusBadge, SkeletonRows, Pill,
@@ -18,6 +18,37 @@ const STATUS_FILTERS = [
   { id: 'paused',   label: 'Paused' },
   { id: 'disabled', label: 'Disabled' },
 ]
+
+function MonitorStatus() {
+  const health = useStore(selectHealth)
+  const coverage = useStore(selectControl)?.monitor_coverage
+  const monitor = health?.checks?.position_monitor
+  const [expired, setExpired] = useState(false)
+  const last = Date.parse(monitor?.last_run_at)
+  useEffect(() => {
+    const remaining = last + 90000 - Date.now()
+    setExpired(!(remaining > 0))
+    if (remaining > 0) {
+      const timer = setTimeout(() => setExpired(true), remaining)
+      return () => clearTimeout(timer)
+    }
+  }, [last])
+  const status = !monitor ? 'unavailable' : expired && monitor.status === 'ok' ? 'stale' : monitor.status
+  const label = { ok: 'Check completed', unknown: 'Awaiting first check', stale: 'Check overdue', fail: 'Check failed' }[status]
+  const matched = status === 'ok' && coverage && coverage.last_run_at === monitor.last_run_at
+  const uncovered = matched && coverage.checked < coverage.positions
+  return (
+    <div role="status" className="mb-3 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+      <span className="text-ink-3">US exit monitor</span>
+      <span className={matched && !uncovered ? 'text-up' : 'text-warn'}>{label || 'Status unavailable'}</span>
+      {status === 'ok' && <span className={uncovered ? 'text-warn' : 'text-ink-3'}>
+        {!matched ? 'Coverage unavailable' : coverage.positions === 0 ? 'No open positions' :
+          `Exit rules checked for ${coverage.checked} of ${coverage.positions} positions`}
+      </span>}
+      {Number.isFinite(last) && <time className="text-ink-4" dateTime={monitor.last_run_at}>{new Date(last).toLocaleString()}</time>}
+    </div>
+  )
+}
 
 export default function Strategies() {
   const navigate = useNavigate()
@@ -115,7 +146,7 @@ export default function Strategies() {
       <PageHeader
         icon={Bot}
         title="Strategies"
-        subtitle="Configure and activate automated trading strategies"
+        subtitle="Strategy exits are monitored by Lodestar, not held at the broker. Checks pause when the service sleeps or is offline."
         actions={
           <div className="flex items-center gap-2">
             {strategies.length > 0 && filter !== 'paused' && filter !== 'disabled' && (
@@ -130,6 +161,8 @@ export default function Strategies() {
           </div>
         }
       />
+
+      <MonitorStatus />
 
       {/* Filter + search */}
       {strategies.length > 0 && (

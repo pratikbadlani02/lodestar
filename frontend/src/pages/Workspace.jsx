@@ -8,6 +8,8 @@ import ChartWidget from '../components/ChartWidget'
 import { api } from '../lib/api'
 import { startPolling } from '../lib/polling'
 import { toast } from '../lib/toast'
+import { useOrderReview } from '../components/OrderReview'
+import { marketOf } from '../lib/MarketContext'
 import { useSymbol } from '../lib/SymbolContext'
 import { useMarket } from '../lib/MarketContext'
 import { fmt, fmtSigned, fmtSignedPct, fmtBig, signClass, fmtPrice, activeCurrency } from '../components/ui/format'
@@ -194,6 +196,7 @@ function WatchlistColumn() {
 
 // ── Order ticket column ──────────────────────────────────────────
 function OrderTicket() {
+  const review = useOrderReview()
   const { symbol } = useSymbol()
   const [side, setSide] = useState('buy')
   const [orderType, setOrderType] = useState('market')
@@ -211,12 +214,14 @@ function OrderTicket() {
 
   useEffect(() => {
     let cancelled = false
+    const market = marketOf(symbol)
+    setSnap(null); setAccount(null); setPosition(null)
     async function load() {
       try {
         const [s, acct, positions] = await Promise.all([
-          api.getSnapshots(symbol),
-          api.getAccount().catch(() => null),
-          api.getPositions().catch(() => []),
+          api.getSnapshots(symbol, market),
+          api.getAccount(market).catch(() => null),
+          api.getPositions(market).catch(() => []),
         ])
         if (cancelled) return
         const snapData = s?.snapshots?.[symbol]
@@ -245,15 +250,16 @@ function OrderTicket() {
       const payload = {
         symbol,
         side,
-        qty: Number(qty),
+        qty,
         order_type: orderType,
         time_in_force: tif,
         extended_hours: extHours,
       }
-      if ((orderType === 'limit' || orderType === 'stop_limit') && limit) payload.limit_price = Number(limit)
-      if ((orderType === 'stop' || orderType === 'stop_limit') && stop) payload.stop_price = Number(stop)
-      await api.submitOrder(payload)
-      toast.success(`${side.toUpperCase()} ${qty} ${symbol} placed`, {
+      if (needsLimit) payload.limit_price = limit
+      if (needsStop) payload.stop_price = stop
+      const order = await review(payload)
+      if (!order) return
+      toast.success(`${side.toUpperCase()} ${qty} ${symbol}: ${order.status.replaceAll('_', ' ')}`, {
         description: `${orderType} · ${tif.toUpperCase()}`,
       })
       setQty(''); setLimit(''); setStop('')
@@ -268,7 +274,7 @@ function OrderTicket() {
 
   const needsLimit = orderType === 'limit' || orderType === 'stop_limit'
   const needsStop = orderType === 'stop' || orderType === 'stop_limit'
-  const estCost = Number(qty || 0) * Number(limit || snap?.last || 0)
+  const estCost = Number(qty || 0) * Number((needsLimit ? limit : snap?.last) || 0)
 
   return (
     <Card className="h-full flex flex-col">
@@ -423,7 +429,7 @@ function OrderTicket() {
               : 'bg-down-grad shadow-glow-down hover:brightness-110'
           } text-[#fff] disabled:opacity-50 disabled:cursor-not-allowed`}
         >
-          {submitting ? 'Submitting…' : `${side.toUpperCase()} ${symbol}`}
+          {submitting ? 'Reviewing...' : `Review ${side} ${symbol}`}
         </button>
 
         {position && (

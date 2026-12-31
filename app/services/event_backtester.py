@@ -12,13 +12,12 @@ after quarter close). Good enough for the drift window; not tick-accurate.
 
 Merger-arb and other deal-driven events are out of scope (no deal/M&A feed).
 """
-import math
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
-import numpy as np
 import pandas as pd
+from app.services.backtest_metrics import settle_curve
 
 from app.core.models import OrderSide
 from app.services.costs import CostLedger, CostModel
@@ -154,14 +153,7 @@ class EventBacktestEngine:
             })
 
         total_return_pct = (cash / self.initial_capital - 1.0) * 100
-        sharpe = max_dd = 0.0
-        if equity_curve:
-            eq = np.array([e["equity"] for e in equity_curve], float)
-            rets = np.diff(eq) / eq[:-1]; rets = rets[np.isfinite(rets)]
-            if len(rets) > 1 and rets.std() > 0:
-                sharpe = (rets.mean() / rets.std()) * math.sqrt(252)
-            peak = np.maximum.accumulate(eq)
-            max_dd = abs(((eq - peak) / peak).min()) * 100 if len(eq) else 0.0
+        sharpe, max_dd = settle_curve(equity_curve, self.initial_capital, cash)
         winners = [t for t in trades if t["pnl"] and t["pnl"] > 0]
         return {
             "final_equity": Decimal(str(round(cash, 2))),

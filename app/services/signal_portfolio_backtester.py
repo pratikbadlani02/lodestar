@@ -22,12 +22,12 @@ exits `stop_loss_pct`, `take_profit_pct`, `trailing_stop_pct` and `max_hold_days
 slippage and commission on every fill, and indicator warm-up before `eval_start`.
 A one-symbol run through either engine gives the same result.
 """
-import math
 from decimal import Decimal
 from typing import Any
 
 import numpy as np
 import pandas as pd
+from app.services.backtest_metrics import settle_curve
 
 from app.core.logging import get_logger
 from app.core.models import OrderSide
@@ -203,14 +203,7 @@ class SignalPortfolioEngine:
                 sell(s, float(closes[s].iloc[-1]), last_t, "backtest_end_liquidation")
 
         total_return_pct = (cash / self.initial_capital - 1.0) * 100
-        sharpe = max_dd = 0.0
-        if equity_curve:
-            eqs = np.array([e["equity"] for e in equity_curve], float)
-            rets = np.diff(eqs) / eqs[:-1]; rets = rets[np.isfinite(rets)]
-            if len(rets) > 1 and rets.std() > 0:
-                sharpe = (rets.mean() / rets.std()) * math.sqrt(252)
-            peak = np.maximum.accumulate(eqs)
-            max_dd = abs(((eqs - peak) / peak).min()) * 100 if len(eqs) else 0.0
+        sharpe, max_dd = settle_curve(equity_curve, self.initial_capital, cash)
         winners = [t for t in trades if t["pnl"] and t["pnl"] > 0]
         return {
             "final_equity": Decimal(str(round(cash, 2))),

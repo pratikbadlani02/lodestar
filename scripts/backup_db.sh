@@ -39,12 +39,17 @@ PG_URL="$DATABASE_URL_SYNC"
 PG_URL="${PG_URL/postgresql+psycopg2:\/\//postgresql://}"
 PG_URL="${PG_URL/postgres:\/\//postgresql://}"
 
+umask 077
 mkdir -p "$BACKUP_DIR"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT="$BACKUP_DIR/lodestar-$TS.sql.gz"
+TEMP="$(mktemp "$BACKUP_DIR/.lodestar-dump.XXXXXXXX")"
+trap 'rm -f -- "$TEMP"' EXIT
 
 echo "▶ dumping to $OUT"
-pg_dump --no-owner --no-privileges --clean --if-exists "$PG_URL" | gzip > "$OUT"
+pg_dump --no-owner --no-privileges --clean --if-exists "$PG_URL" | gzip > "$TEMP"
+gzip -t "$TEMP"
+ln "$TEMP" "$OUT"
 
 # Prune anything older than $KEEP_DAYS days.
 find "$BACKUP_DIR" -type f -name 'lodestar-*.sql.gz' -mtime "+$KEEP_DAYS" -delete

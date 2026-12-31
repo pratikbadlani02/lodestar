@@ -1,20 +1,45 @@
-import { useState } from 'react'
-import { ShieldAlert, ShieldCheck, Pause, Play, AlertOctagon, Settings as SettingsIcon } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ShieldAlert, Pause, Play, AlertOctagon, Settings as SettingsIcon } from 'lucide-react'
 import { api } from '../lib/api'
 import { useStore, selectControl } from '../lib/store'
 import {
-  PageShell, PageHeader, Card, SectionHeader, Button, Input, Alert, Pill, SkeletonRows,
+  PageShell, PageHeader, Card, Button, Input, Alert, Pill, SkeletonRows,
 } from '../components/ui/primitives'
 
 export default function Settings() {
   const ctrl = useStore(selectControl)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
+  const [result, setResult] = useState(null)
+  const [admin, setAdmin] = useState(false)
+  const active = useRef(false)
+  const modeVerified = ctrl?.mode === (ctrl?.is_live ? 'live' : 'paper')
 
-  async function run(fn) {
+  useEffect(() => {
+    let mounted = true
+    api.getMe().then(user => { if (mounted) setAdmin(user.role === 'admin') }).catch(() => {})
+    return () => { mounted = false }
+  }, [])
+
+  async function run(fn, liquidation = false) {
+    if (!admin || active.current) return
+    active.current = true
     setBusy(true); setErr(null)
-    try { await fn() } catch (e) { setErr(e.message) }
-    finally { setBusy(false); useStore.getState().loadControl() }
+    if (liquidation) setResult(null)
+    try {
+      const response = await fn()
+      if (liquidation) setResult(response)
+    } catch (error) {
+      setErr(liquidation && error.status !== 409
+        ? 'Liquidation not verified. Check trading controls, open orders and positions at the broker before taking further action.'
+        : error.message)
+    } finally {
+      const store = useStore.getState()
+      if (liquidation) { store.loadAccount(); store.loadOrders(); store.loadPositions() }
+      await store.loadControl()
+      active.current = false
+      setBusy(false)
+    }
   }
 
   return (
@@ -29,7 +54,8 @@ export default function Settings() {
         <Card className="p-5"><SkeletonRows count={3} cols={3} /></Card>
       ) : (
         <div className="space-y-4 max-w-3xl">
-          <ModeBanner isLive={ctrl.is_live} />
+          {modeVerified ? <ModeBanner isLive={ctrl.is_live} /> : <Alert variant="warn">Trading mode unavailable.</Alert>}
+          {!admin && <p className="text-xs text-ink-3">Read-only controls</p>}
 
           {err && <Alert variant="error">{err}</Alert>}
 
@@ -39,7 +65,7 @@ export default function Settings() {
             state={ctrl.trading_enabled ? 'Active' : 'Halted'}
             stateVariant={ctrl.trading_enabled ? 'up' : 'down'}
           >
-            {ctrl.trading_enabled ? (
+            {!admin ? null : ctrl.trading_enabled ? (
               <KillButton disabled={busy} onKill={(reason) => run(() => api.kill(reason))} />
             ) : (
               <Button variant="up" icon={Play} disabled={busy} onClick={() => run(() => api.resume())}>
@@ -54,7 +80,7 @@ export default function Settings() {
             state={ctrl.strategies_enabled ? 'Running' : 'Paused'}
             stateVariant={ctrl.strategies_enabled ? 'up' : 'warn'}
           >
-            {ctrl.strategies_enabled ? (
+            {!admin ? null : ctrl.strategies_enabled ? (
               <Button variant="ghost" icon={Pause} disabled={busy}
                 onClick={() => run(() => api.pauseStrategies())}
                 className="!bg-warn/10 !border-warn/30 !text-warn hover:!bg-warn/20">
@@ -70,10 +96,12 @@ export default function Settings() {
 
           <ControlCard
             title="Emergency Liquidation"
-            subtitle="Cancel all open orders AND close every position. Use in extreme situations only."
+            subtitle="Halts trading and strategies, then requests cancellation and closure for Alpaca US and the India simulator. Fills are not guaranteed."
             danger
           >
-            <LiquidateButton disabled={busy} onLiquidate={(reason) => run(() => api.liquidate(reason))} />
+            {admin && modeVerified && <LiquidateButton key={ctrl.mode} mode={ctrl.mode} disabled={busy}
+              onLiquidate={reason => run(() => api.liquidate(reason, ctrl.mode), true)} />}
+            {result && <LiquidationResult result={result} />}
           </ControlCard>
         </div>
       )}
@@ -136,7 +164,27 @@ function KillButton({ onKill, disabled }) {
   )
 }
 
-function LiquidateButton({ onLiquidate, disabled }) {
+function LiquidationResult({ result }) {
+  const verified = result.status === 'verified_flat'
+  return (
+    <div role={verified ? 'status' : 'alert'} className="mt-3 space-y-2 text-xs">
+      <Alert variant={verified ? 'success' : 'warn'}>
+        {verified ? 'No positions or open orders reported at verification.' : 'Liquidation incomplete or unverified. Check the broker before resuming.'}
+      </Alert>
+      {[[`US ${result.mode}`, result.us], ['India simulator', result.in_sim]].map(([label, book]) => (
+        <div key={label} className="flex flex-wrap gap-x-3 gap-y-1 text-ink-3">
+          <strong>{label}</strong>
+          <span>Positions remaining: {book?.positions_remaining ?? 'unknown'}</span>
+          <span>Open orders: {book?.open_orders == null ? 'unknown' : book.open_orders ? 'yes' : 'no'}</span>
+          <span>Failed closures: {book?.failed_closures ?? 'unknown'}</span>
+          {book?.failed_steps?.length > 0 && <span className="text-warn">Unverified: {book.failed_steps.join(', ').replaceAll('_', ' ')}</span>}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function LiquidateButton({ onLiquidate, disabled, mode }) {
   const [show, setShow] = useState(false)
   const [confirm, setConfirm] = useState('')
   const [reason, setReason] = useState('')
@@ -150,14 +198,15 @@ function LiquidateButton({ onLiquidate, disabled }) {
   return (
     <div className="space-y-2">
       <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (required)" autoFocus />
+      <p className="text-sm font-semibold text-down">{mode.toUpperCase()} US account and India simulator</p>
       <Input mono value={confirm} onChange={(e) => setConfirm(e.target.value)}
         placeholder='Type "LIQUIDATE" to confirm'
         className="!border-down/40 focus:!border-down" />
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button variant="down" className="flex-1"
-          disabled={confirm !== 'LIQUIDATE' || !reason}
-          onClick={() => { onLiquidate(reason); setShow(false); setConfirm(''); setReason('') }}>
-          CONFIRM LIQUIDATE
+          disabled={disabled || confirm !== 'LIQUIDATE' || !reason.trim() || reason.trim().length > 500}
+          onClick={() => { onLiquidate(reason.trim()); setShow(false); setConfirm(''); setReason('') }}>
+          Confirm {mode} liquidation
         </Button>
         <Button variant="ghost" onClick={() => { setShow(false); setConfirm(''); setReason('') }}>Cancel</Button>
       </div>

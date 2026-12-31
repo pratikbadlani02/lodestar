@@ -17,8 +17,8 @@ import math
 from decimal import Decimal
 from typing import Any
 
-import numpy as np
 import pandas as pd
+from app.services.backtest_metrics import settle_curve
 
 from app.core.models import OrderSide
 
@@ -173,15 +173,7 @@ class OptionsBacktestEngine:
 
 def _metrics(initial, final_cash, equity_curve, trades):
     total_return_pct = (final_cash / initial - 1.0) * 100
-    sharpe = max_dd = 0.0
-    if equity_curve:
-        eq = np.array([e["equity"] for e in equity_curve], float)
-        rets = np.diff(eq) / eq[:-1]
-        rets = rets[np.isfinite(rets)]
-        if len(rets) > 1 and rets.std() > 0:
-            sharpe = (rets.mean() / rets.std()) * math.sqrt(252)
-        peak = np.maximum.accumulate(eq)
-        max_dd = abs(((eq - peak) / peak).min()) * 100 if len(eq) else 0.0
+    sharpe, max_dd = settle_curve(equity_curve, initial, final_cash)
     winners = [t for t in trades if t["pnl"] and t["pnl"] > 0]
     return {
         "final_equity": Decimal(str(round(final_cash, 2))),

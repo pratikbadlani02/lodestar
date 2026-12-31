@@ -2,10 +2,11 @@
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.markets import Market, detect_market
 from app.core.models import (
     BacktestStatus,
     OrderSide,
@@ -80,14 +81,35 @@ class StrategyRead(BaseModel):
 
 # ── Orders ──────────────────────────────────────────────────────────────────
 class OrderCreate(BaseModel):
-    symbol: str
+    symbol: str = Field(min_length=1, max_length=16, pattern=r"^[A-Z0-9][A-Z0-9.&-]*$")
+    request_id: UUID = Field(default_factory=uuid4)
+    expected_mode: TradingMode = TradingMode.PAPER
     side: OrderSide
-    qty: Decimal = Field(..., gt=0)
+    qty: Decimal = Field(..., gt=0, max_digits=20, decimal_places=8)
     order_type: OrderType = OrderType.MARKET
-    limit_price: Optional[Decimal] = Field(default=None, gt=0)
-    stop_price: Optional[Decimal] = Field(default=None, gt=0)
+    limit_price: Optional[Decimal] = Field(default=None, gt=0, max_digits=20, decimal_places=8)
+    stop_price: Optional[Decimal] = Field(default=None, gt=0, max_digits=20, decimal_places=8)
     time_in_force: str = Field(default="day", pattern="^(day|gtc|ioc|fok|opg)$")
     extended_hours: bool = False
+
+    @field_validator("symbol", mode="before")
+    @classmethod
+    def normalize_symbol(cls, value: Any) -> Any:
+        return value.strip().upper() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def validate_terms(self) -> "OrderCreate":
+        needs_limit = self.order_type in (OrderType.LIMIT, OrderType.STOP_LIMIT)
+        needs_stop = self.order_type in (OrderType.STOP, OrderType.STOP_LIMIT)
+        if needs_limit != (self.limit_price is not None) or needs_stop != (self.stop_price is not None):
+            raise ValueError("Prices must match the selected order type")
+        if self.extended_hours and (self.order_type != OrderType.LIMIT or self.time_in_force not in ("day", "gtc")):
+            raise ValueError("Extended hours require a day or GTC limit order")
+        if needs_stop and self.time_in_force not in ("day", "gtc"):
+            raise ValueError("Stop orders require day or GTC duration")
+        if detect_market(self.symbol) == Market.IN and (needs_stop or self.extended_hours or self.time_in_force != "day"):
+            raise ValueError("The India simulator supports day market and limit orders only")
+        return self
 
 
 class OrderRead(BaseModel):
@@ -142,13 +164,25 @@ class AccountRead(BaseModel):
 
 # ── Backtest ────────────────────────────────────────────────────────────────
 class BacktestCreate(BaseModel):
-    name: str
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=200)
     strategy_type: str
     symbols: list[str] = Field(..., min_length=1)
     params: dict[str, Any] = Field(default_factory=dict)
     start_date: datetime
     end_date: datetime
-    initial_capital: Decimal = Field(default=Decimal("100000"), gt=0)
+    initial_capital: Decimal = Field(default=Decimal("100000"), gt=0, max_digits=20, decimal_places=2)
+
+    @field_validator("symbols")
+    @classmethod
+    def single_currency_basket(cls, symbols: list[str]) -> list[str]:
+        normalized = [symbol.upper() for symbol in symbols]
+        if not all(normalized):
+            raise ValueError("Backtest symbols cannot be blank.")
+        if len({detect_market(symbol) for symbol in normalized}) > 1:
+            raise ValueError("A backtest must use one currency. Run US and Indian symbols separately.")
+        return normalized
 
 
 class BacktestRead(BaseModel):
@@ -192,15 +226,26 @@ class BacktestTradeRead(BaseModel):
 
 
 # ── Control ─────────────────────────────────────────────────────────────────
+class MonitorCoverage(BaseModel):
+    checked: int
+    positions: int
+    last_run_at: datetime
+
+
 class ControlState(BaseModel):
     trading_enabled: bool
     strategies_enabled: bool
     mode: TradingMode
     is_live: bool
+    monitor_coverage: MonitorCoverage | None = None
 
 
 class KillSwitchRequest(BaseModel):
     reason: str = Field(..., min_length=1, max_length=500)
+
+
+class LiquidationRequest(KillSwitchRequest):
+    expected_mode: TradingMode = TradingMode.PAPER
 
 
 # ── Health ──────────────────────────────────────────────────────────────────
@@ -208,6 +253,7 @@ class HealthCheck(BaseModel):
     status: str
     service: str
     latency_ms: Optional[float] = None
+    last_run_at: Optional[datetime] = None
 
 
 class HealthOverview(BaseModel):

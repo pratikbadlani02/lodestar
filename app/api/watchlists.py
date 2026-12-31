@@ -151,6 +151,8 @@ async def _quotes_for(symbols: list[str]) -> dict:
             "price": latest_trade.get("p"),
             "bid": latest_quote.get("bp"),
             "ask": latest_quote.get("ap"),
+            "quote_time": latest_quote.get("t"),
+            "trade_time": latest_trade.get("t"),
             "volume": daily_bar.get("v"),
             "open": daily_bar.get("o"),
             "high": daily_bar.get("h"),

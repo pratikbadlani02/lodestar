@@ -5,11 +5,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.db import get_db
-from app.core.models import Order, OrderStatus
+from app.core.markets import Market, detect_market
+from app.core.models import Order, OrderStatus, TradingMode
 from app.core.schemas import OrderCreate, OrderRead
 from app.core.security import get_current_user, require_admin
-from app.services.execution import execute_order, sync_order_status
+from app.services.execution import DuplicateOrder, execute_order, sync_order_status
 
 router = APIRouter(prefix="/orders", tags=["Orders"])
 
@@ -21,21 +23,27 @@ async def submit(
     user: str = Depends(require_admin),
 ) -> Order:
     """Submit a manual order (goes through full risk check)."""
-    order = await execute_order(
-        db=db,
-        symbol=payload.symbol,
-        side=payload.side,
-        qty=payload.qty,
-        order_type=payload.order_type,
-        limit_price=payload.limit_price,
-        stop_price=payload.stop_price,
-        time_in_force=payload.time_in_force,
-        reference_price=payload.limit_price or payload.stop_price,
-        actor=f"user:{user}",
-        extended_hours=payload.extended_hours,
-    )
+    live = settings.is_live_trading and detect_market(payload.symbol) == Market.US
+    if payload.expected_mode != (TradingMode.LIVE if live else TradingMode.PAPER):
+        raise HTTPException(status_code=409, detail="Trading mode changed. Review the account before submitting.")
+    try:
+        order = await execute_order(
+            db=db,
+            symbol=payload.symbol,
+            side=payload.side,
+            qty=payload.qty,
+            order_type=payload.order_type,
+            limit_price=payload.limit_price,
+            stop_price=payload.stop_price,
+            time_in_force=payload.time_in_force,
+            actor=f"user:{user}",
+            extended_hours=payload.extended_hours,
+            request_id=payload.request_id,
+        )
+    except DuplicateOrder as duplicate:
+        raise HTTPException(status_code=409, detail={"reason": "duplicate_order", "client_order_id": str(duplicate)}) from duplicate
     if order.status == OrderStatus.RISK_REJECTED:
-        # Return 422 so frontend can show reason
+        await db.commit()
         raise HTTPException(
             status_code=422,
             detail={"reason": order.reason, "risk_check": order.risk_check},

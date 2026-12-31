@@ -21,6 +21,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from app.services.backtest_metrics import settle_curve
 
 from app.core.logging import get_logger
 from app.core.models import OrderSide
@@ -278,23 +279,7 @@ class BacktestEngine:
         final_equity = final_cash
         total_return_pct = (final_equity / self.initial_capital - 1.0) * 100
 
-        if equity_curve:
-            equities = np.array([e["equity"] for e in equity_curve])
-            returns = np.diff(equities) / equities[:-1]
-            returns = returns[~np.isnan(returns) & ~np.isinf(returns)]
-
-            if len(returns) > 1 and returns.std() > 0:
-                sharpe = (returns.mean() / returns.std()) * math.sqrt(252)
-            else:
-                sharpe = 0.0
-
-            # Max drawdown
-            running_peak = np.maximum.accumulate(equities)
-            drawdowns = (equities - running_peak) / running_peak
-            max_dd_pct = abs(drawdowns.min()) * 100 if len(drawdowns) else 0.0
-        else:
-            sharpe = 0.0
-            max_dd_pct = 0.0
+        sharpe, max_dd_pct = settle_curve(equity_curve, self.initial_capital, final_equity)
 
         winners = [t for t in trades if t["pnl"] and t["pnl"] > 0]
         win_rate_pct = (len(winners) / len(trades) * 100) if trades else 0.0

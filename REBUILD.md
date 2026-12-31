@@ -1,23 +1,31 @@
 # Rebuilding Lodestar after the database is lost
 
-Render's free Postgres expires after about 30 days and has no backups. Lodestar keeps its own encrypted copy of
-its state on a branch of this GitHub repo and restores it by itself when it boots against an empty database.
+**Halt trading and strategies before rebuilding.** Keep the scheduler stopped during a manual restore.
+Verify the current hosting plan's retention terms. The optional GitHub snapshot restores selected app settings,
+not execution history. For a trading account, prefer a verified full PostgreSQL backup.
+
+## Full database recovery
+
+1. `bash scripts/backup_db.sh` dumps `DATABASE_URL_SYNC` to `BACKUP_DIR`. It publishes a private `.sql.gz` only after the dump and gzip integrity check succeed. The archive contains sensitive account data and password hashes. Compression is not encryption. Keep it encrypted off-host and out of Git.
+2. Use an isolated **empty** target, never the running database. The SQL contains DROP statements. With `ARCHIVE` and `EMPTY_TARGET` explicitly set, run `gzip -t "$ARCHIVE"` and then `gzip -dc "$ARCHIVE" | psql -X --single-transaction -v ON_ERROR_STOP=1 -d "$EMPTY_TARGET" -f -` in a shell with `pipefail` enabled. Abort on any error. Check the Alembic revision and migrate to head before starting the API.
+3. Check order IDs, unresolved dispatches, managed position links and audits against the source. Reconcile activity after the dump against the broker, including fills, cancellations, balances and holdings. Redis controls and simulation state are **not** in PostgreSQL. Verify both controls are off before reconnecting; full SQL recovery preserves saved strategy statuses and bypasses the selective restore halt.
+4. Rehearse with `venv/bin/python -I scripts/check_order_persistence.py` using the [offline prerequisites](docs/webull-architecture.md#repeatable-offline-checks). The script uses only generated data. It does not verify your stored archive.
 
 ## What is kept, and what is not
 
 Kept (in `lodestar-state.enc` on the `state-backup` branch):
 
 - users (name, email, role, active flag)
-- strategies and their parameters (they come back as saved, so check they are still PAUSED before enabling)
+- strategies and parameters (newly imported active strategies become paused; disabled ones stay disabled; existing rows are skipped)
 - watchlists with their notes, target prices and tags; price alerts
 - the subsector taxonomy as the admin edited it (added and removed names)
 - AI company snapshots (so they are not regenerated)
 - the newest 50 backtests (results only, not the trade lists)
 
-Never stored: password hashes, API keys, tokens, `.env` values. Restored users get a random password nobody knows.
+The selective snapshot excludes password hashes, API keys, tokens and `.env` values. Restored users get a random password nobody knows.
 
-Lost on purpose or because it is rebuilt: orders, positions and account history (the broker is the source of truth),
-cached prices and fundamentals (reloaded on demand), the kill-switch state (it starts off).
+Not included: orders, position ownership, account history, audits, cached market data or Redis controls.
+Do not infer a flat account from empty tables. Reconcile with the broker before re-enabling trading.
 
 ## Set up once (before you need it)
 
@@ -42,10 +50,12 @@ The `state-backup` branch is created on the first upload. Render deploys only fr
    restore, the reason is in `restore_error` on `GET /api/admin/backup/status`.
 4. Sign in with the config admin (`ADMIN_USERNAME` / `ADMIN_PASSWORD`). Other users have no usable password: set one for each
    with `PATCH /api/users/{id}/password` (admin) or recreate the account.
-5. Check the strategies are PAUSED, the kill switch and `TRADING_ENABLED` are what you expect, then re-enable deliberately.
+5. Verify both controls are off. Reconcile working orders, holdings and all activity missing from the snapshot before re-enabling either control. Unlinked positions have no automated exit protection.
 
-It restores only into an empty database (no users, watchlists, price alerts or AI snapshots), so a normal restart never
-overwrites anything. Set `BACKUP_AUTORESTORE=false` to turn that off.
+Configured automatic restore skips databases containing users, watchlists, price alerts, AI snapshots, strategies,
+backtests, orders or positions. On an empty database it disables trading and strategies in Redis before downloading,
+even if there is no snapshot. Failure to check the database or set the halt stops startup. A download failure leaves the halt in place.
+`BACKUP_AUTORESTORE=false` disables this flow. Manual imports do not set the controls for you.
 
 ## If auto-restore did not run
 

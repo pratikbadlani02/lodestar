@@ -6,6 +6,7 @@ import {
   FastForward, HeartPulse,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { useOrderReview } from './OrderReview'
 import { Card, SectionHeader, Button, Pill, Alert, Input } from './ui/primitives'
 import Term from './Term'
 import { activeCurrency } from './ui/format'
@@ -17,15 +18,14 @@ import { SUGGESTION_DEFAULTS, defaultsFor } from '../lib/marketDefaults'
 // (GET /market/analysis/:symbol, public), translates it into plain English
 // with tappable <Term> chips, runs honest guardrails (concentration, "don't
 // buy the overheated top", don't panic-sell), sizes the position from a risk
-// preset, frames a stop-loss as an "automatic exit", and places a clearly
-// labelled PRACTICE trade (simulated — no real money, works without login).
+// preset, and illustrates downside scenarios with practice money.
 //
 // Deliberately NOT a buy/sell recommender: it explains and protects, it never
 // tells you to trade. Used standalone (pages/Coach.jsx) and as ladder Rung 8.
 // ─────────────────────────────────────────────────────────────────────────
 
 const PRACTICE_CASH = 10000
-const STOP_PCT = 0.10 // illustrative auto-exit distance
+const DECLINE = 0.10
 
 const ALLOCS = [
   { key: 'cons', label: 'Cautious', pct: 0.05 },
@@ -37,6 +37,7 @@ const money = (n) => activeCurrency() + Number(n || 0).toLocaleString(undefined,
 const round1 = (n) => (n == null ? null : Math.round(Number(n) * 10) / 10)
 
 export default function CoachTrade({ onComplete, onBack }) {
+  const review = useOrderReview()
   const { market } = useMarket()
   const SUGGESTIONS = defaultsFor(SUGGESTION_DEFAULTS, market)
   const navigate = useNavigate()
@@ -48,7 +49,7 @@ export default function CoachTrade({ onComplete, onBack }) {
   const [checks, setChecks] = useState({})
   const [allocKey, setAllocKey] = useState(null)
   const [placing, setPlacing] = useState(false)
-  const [placedMode, setPlacedMode] = useState('sim') // 'real' | 'sim' | 'sim-anon'
+  const [paperOrder, setPaperOrder] = useState(null)
   const [eventChoice, setEventChoice] = useState(null) // 'hold' | 'sell'
 
   const sym = data?.symbol
@@ -75,8 +76,8 @@ export default function CoachTrade({ onComplete, onBack }) {
   const dollars = alloc ? PRACTICE_CASH * alloc.pct : 0
   const qty = alloc && price ? Math.floor(dollars / price) : 0
   const cost = qty * (price || 0)
-  const stopPrice = price ? price * (1 - STOP_PCT) : 0
-  const maxLoss = cost * STOP_PCT
+  const examplePrice = price ? price * (1 - DECLINE) : 0
+  const exampleLoss = cost * DECLINE
 
   // ── guardrail checklist items (some conditional) ──
   const checklist = [
@@ -87,43 +88,29 @@ export default function CoachTrade({ onComplete, onBack }) {
   ]
   const allChecked = checklist.every((c) => checks[c.id])
 
-  // Place the trade. Submits a REAL paper order only when (a) the user is
-  // logged in and (b) the platform confirms it's in paper mode — otherwise it
-  // stays a safe local simulation. There is no per-order paper flag, so this
-  // guard is the only way to be sure we never fire a live order from a learning
-  // tool. Any failure (market closed, network) falls back to simulation.
   async function placeTrade() {
     setPlacing(true)
-    let mode = 'sim'
-    let token = null
-    try { token = sessionStorage.getItem('quant_token') } catch { /* ignore */ }
-    if (!token) {
-      mode = 'sim-anon'
-    } else {
-      try {
-        const ctrl = await api.getControl()
-        if (ctrl && ctrl.is_live === false) {
-          await api.submitOrder({ symbol: sym, side: 'buy', qty, order_type: 'market', time_in_force: 'day' })
-          mode = 'real'
-        }
-      } catch { mode = 'sim' }
+    try {
+      const result = await review({ symbol: sym, side: 'buy', qty, order_type: 'market', time_in_force: 'day' }, { paperOnly: true })
+      if (!result) return
+      setPaperOrder(result)
+      setStep(5)
+    } finally {
+      setPlacing(false)
     }
-    setPlacedMode(mode)
-    setPlacing(false)
-    setStep(5)
   }
 
   function resetAll() {
     setStep(0); setSymInput(''); setData(null); setErr(null); setChecks({})
-    setAllocKey(null); setEventChoice(null); setPlacedMode('sim')
+    setAllocKey(null); setEventChoice(null); setPaperOrder(null)
   }
 
   return (
     <div className="max-w-2xl mx-auto">
       <div className="flex items-center justify-between mb-3">
-        <button onClick={step === 0 ? onBack : () => setStep((s) => Math.max(0, s - 1))}
+        <button onClick={step === 0 ? onBack : step === 5 ? resetAll : () => setStep(current => current - 1)}
           className="text-2xs text-ink-4 hover:text-ink-2 transition inline-flex items-center gap-1">
-          <ArrowLeft size={12} /> {step === 0 ? 'Back' : 'Previous'}
+          <ArrowLeft size={12} /> {step === 0 ? 'Back' : step === 5 ? 'Start over' : 'Previous'}
         </button>
         <Pill variant="up"><FlaskConical size={10} /> PAPER · practice · no real money</Pill>
       </div>
@@ -254,10 +241,8 @@ export default function CoachTrade({ onComplete, onBack }) {
                   <div className="flex items-start gap-2">
                     <ShieldCheck size={15} className="shrink-0 mt-0.5 text-up" />
                     <p className="text-xs text-ink-2 leading-relaxed">
-                      Your safety net: set an <Term id="ordertypes">automatic exit</Term> so that if {sym} falls about{' '}
-                      <span className="text-ink-1 font-medium">{Math.round(STOP_PCT * 100)}%</span> to{' '}
-                      <span className="font-mono text-ink-1">{money(stopPrice)}</span>, it sells itself — capping your loss
-                      near <span className="text-down font-medium">{money(maxLoss)}</span> instead of letting it run.
+                      If {sym} fell 10% to {money(examplePrice)}, this position would lose about{' '}
+                      <span className="text-down font-medium">{money(exampleLoss)}</span>. This is an example, not a loss limit.
                     </p>
                   </div>
                 </div>
@@ -282,19 +267,19 @@ export default function CoachTrade({ onComplete, onBack }) {
             <div className="rounded-lg bg-white/[0.03] border border-white/[0.06] p-4 text-sm text-ink-2 leading-relaxed">
               Buy <span className="text-ink-1 font-semibold">{qty} share{qty > 1 ? 's' : ''}</span> of{' '}
               <span className="text-ink-1 font-semibold">{sym}</span> at about{' '}
-              <span className="font-mono text-ink-1">{money(price)}</span> — and{' '}
-              <Term id="ordertypes">auto-sell</Term> if it falls to{' '}
-              <span className="font-mono text-ink-1">{money(stopPrice)}</span> to cap the loss near{' '}
-              <span className="text-down font-medium">{money(maxLoss)}</span>.
+              <span className="font-mono text-ink-1">{money(price)}</span>. The market price can change. No stop or automatic sale is attached.
             </div>
             <Alert variant="info" className="mt-3">
               This is a <span className="text-ink-1 font-medium">practice</span> trade — pretend money, zero risk. It’s
               here so the moves feel familiar before any of it is real.
             </Alert>
-            <div className="flex justify-end mt-4">
-              <Button variant="up" icon={placing ? Loader2 : CheckCircle2} disabled={placing} onClick={placeTrade}>
-                {placing ? 'Placing…' : 'Place trade'}
-              </Button>
+            <div className="flex flex-wrap gap-2 justify-end mt-4">
+              <Button variant="primary" icon={FlaskConical} disabled={placing} onClick={() => setStep(5)}>Simulate locally</Button>
+              {sessionStorage.getItem('quant_token') && (
+                <Button variant="up" icon={placing ? Loader2 : CheckCircle2} disabled={placing} onClick={placeTrade}>
+                  {placing ? 'Reviewing...' : 'Review paper order'}
+                </Button>
+              )}
             </div>
           </div>
         </Card>
@@ -308,21 +293,17 @@ export default function CoachTrade({ onComplete, onBack }) {
             <div className="flex items-center gap-3 rounded-lg border border-up/30 bg-up/[0.07] p-4">
               <CheckCircle2 size={22} className="text-up shrink-0" />
               <div className="text-sm text-ink-1">
-                {placedMode === 'real'
-                  ? <>Paper order submitted to your account: <span className="font-semibold">{qty} {sym}</span> at ~{money(price)}.</>
+                {paperOrder
+                  ? <>Paper order {paperOrder.status.replaceAll('_', ' ')}: <span className="font-semibold">{qty} {sym}</span>.</>
                   : <>Practice order filled: bought <span className="font-semibold">{qty} {sym}</span> at ~{money(price)}.</>}
               </div>
             </div>
-            {placedMode === 'real'
-              ? <Alert variant="success" className="mt-3">This went to your real <span className="text-ink-1 font-medium">paper</span> account — track it on the Orders page. Still no real money.</Alert>
-              : placedMode === 'sim-anon'
-                ? <Alert variant="info" className="mt-3">Simulated (you’re not logged in). <span className="text-ink-1 font-medium">Log in</span> to place real paper trades that show up in your account.</Alert>
-                : <Alert variant="info" className="mt-3">Simulated practice fill — no order was sent.</Alert>}
+            <Alert variant="info" className="mt-3">{paperOrder ? 'Check Orders for fills. The exercise below does not change your paper account.' : 'Local simulation. No order was sent.'}</Alert>
 
             <div className="text-2xs uppercase tracking-wider text-ink-4 mt-5 mb-2">What to watch now</div>
             <div className="space-y-2 text-sm text-ink-2">
               <Watch text="Don’t check it every five minutes — the wiggle is normal and watching it invites panic." />
-              <Watch text={`If it slides toward ${money(stopPrice)}, your auto-exit is the plan working, not a failure.`} />
+              <Watch text={`At ${money(examplePrice)}, the position would be down about ${money(exampleLoss)}. A larger loss is possible.`} />
               <Watch text="A green day doesn’t make you a genius and a red one doesn’t make you a fool. Zoom out." />
             </div>
 
@@ -342,7 +323,7 @@ export default function CoachTrade({ onComplete, onBack }) {
       {/* ── Step 6 · the drop (emotional muscle) ── */}
       {step === 6 && (
         <Card className="overflow-hidden">
-          <SectionHeader icon={TrendingDown} title="A few weeks later…" />
+          <SectionHeader icon={TrendingDown} title="Scenario: a few weeks later" />
           <div className="p-5 md:p-6">
             <div className="flex items-center gap-3 rounded-lg border border-down/30 bg-down/[0.07] p-4">
               <TrendingDown size={22} className="text-down shrink-0" />
@@ -351,15 +332,15 @@ export default function CoachTrade({ onComplete, onBack }) {
                 <span className="text-down font-semibold">down about 12%</span>. The headlines are scary. Your stomach is in a knot.
               </div>
             </div>
-            <p className="text-sm text-ink-2 leading-relaxed mt-4">This is the exact moment that separates investors from gamblers. What do you do?</p>
+            <p className="text-sm text-ink-2 leading-relaxed mt-4">What changed about the company or your ability to take risk? Explore a hypothetical choice.</p>
             <div className="space-y-2 mt-4">
               <button onClick={() => { setEventChoice('sell'); setStep(7) }}
                 className="w-full text-left rounded-lg border border-white/[0.08] bg-white/[0.03] hover:border-down/40 px-3.5 py-3 text-sm text-ink-2 transition">
-                Sell now — make the pain stop
+                Sell at this price
               </button>
               <button onClick={() => { setEventChoice('hold'); setStep(7) }}
                 className="w-full text-left rounded-lg border border-white/[0.08] bg-white/[0.03] hover:border-up/40 px-3.5 py-3 text-sm text-ink-2 transition">
-                Hold — stick to the plan and breathe
+                Keep the position
               </button>
             </div>
           </div>
@@ -369,29 +350,17 @@ export default function CoachTrade({ onComplete, onBack }) {
       {/* ── Step 7 · the lesson ── */}
       {step === 7 && (
         <Card className="overflow-hidden">
-          <SectionHeader icon={HeartPulse} title="What happened next" />
+          <SectionHeader icon={HeartPulse} title="Two possible market outcomes" />
           <div className="p-5 md:p-6">
-            {eventChoice === 'hold' ? (
-              <>
-                <div className="flex items-center gap-3 rounded-lg border border-up/30 bg-up/[0.07] p-4">
-                  <TrendingUp size={22} className="text-up shrink-0" />
-                  <div className="text-sm text-ink-1">You held. The panic faded, buyers returned, and {sym} recovered to <span className="font-mono">{money(price * 1.06)}</span> — now <span className="text-up font-semibold">up about 6%</span>.</div>
-                </div>
-                <p className="text-sm text-ink-2 leading-relaxed mt-4">
-                  This is the whole game. The drop felt like danger; it was just noise. Remember from your journey: the hard part isn’t picking winners — <span className="text-ink-1 font-medium">it’s not flinching</span>. You just practised the single most valuable skill in investing.
-                </p>
-              </>
-            ) : (
-              <>
-                <div className="flex items-center gap-3 rounded-lg border border-down/30 bg-down/[0.07] p-4">
-                  <TrendingDown size={22} className="text-down shrink-0" />
-                  <div className="text-sm text-ink-1">You sold and locked in the <span className="text-down font-semibold">12% loss</span>. Weeks later {sym} recovered past where you bought — without you on board.</div>
-                </div>
-                <p className="text-sm text-ink-2 leading-relaxed mt-4">
-                  No shame — almost every beginner does this once. That’s the lesson: the loss only became real when fear made you sell at the bottom. Next time, the plan (and your auto-exit) decides — not the panic. <span className="text-ink-1 font-medium">Not flinching</span> is a muscle, and you just trained it.
-                </p>
-              </>
-            )}
+            <p className="text-sm text-ink-2 mb-4">
+              {eventChoice === 'hold' ? 'Holding keeps both the chance of recovery and the risk of further loss.' : 'Selling realizes the loss and ends exposure to both further declines and a recovery.'}
+            </p>
+            <div className="space-y-3">
+              <Row label="Sold at -12%" value={`-${money(cost * 0.12)}`} />
+              <Row label="Held through a recovery to +6%" value={`+${money(cost * 0.06)}`} />
+              <Row label="Held through a decline to -25%" value={`-${money(cost * 0.25)}`} />
+            </div>
+            <p className="text-xs text-ink-3 mt-4">Illustrative returns from the original purchase, before fees and taxes. Neither path is a forecast.</p>
             <FinalActions onComplete={onComplete} onReset={resetAll} navigate={navigate} />
           </div>
         </Card>

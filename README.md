@@ -85,19 +85,28 @@ Live trading requires BOTH:
 1. `ALPACA_BASE_URL=https://api.alpaca.markets` (not the paper URL)
 2. `ALPACA_LIVE_CONFIRMED=true`
 
-If either is missing, the platform stays in paper mode.
+The default is `https://paper-api.alpaca.markets`. A live origin without confirmation,
+or a different trading origin, fails startup. Indian instruments remain simulated.
+Manual orders default to `expected_mode=paper`; a mismatch is HTTP 409, not a reroute.
 
 ### Risk gate (every order)
 
-Every order — strategy-generated or manual — passes through 8 checks before reaching the
-broker: global kill switch → rate limit → broker availability → market hours (buys) →
-daily loss limit → max open positions → position size limit → buying power. Any failure
-stores the order with `status=risk_rejected` and logs it to the audit trail.
+Manual and strategy orders share the kill switch, overlap check, rate limit, broker availability,
+buy-session clock, daily loss limit, long-share availability, open-position limit, resulting
+symbol exposure and buying power checks. A US buy without a limit needs a recent ask.
+Working and uncertain buys reserve buying power and new position slots across symbols.
+This can conservatively count funds the broker has already held. See [reservation rules](docs/webull-architecture.md#reservations-and-ownership).
+Risk rejections are recorded with an audit entry. A timeout is not a rejection: check the
+client reference in Orders and at the broker. Never submit a replacement on the strength of a timeout.
 
 ### Strategy safeguards
 
 - All strategies are **created paused**.
-- A global `strategies_enabled` flag pauses all strategy execution at once.
+- Apply migration `0013` before starting the updated API. Only priced, fully filled strategy entries can establish new managed holdings.
+  Manual fills invalidate ownership. Legacy and partially filled entries require manual review.
+- US exits are polled, not broker-held. Check the actual coverage count on Strategies.
+  A healthy job can check zero positions. Unlinked holdings have no automated exit protection.
+- `strategies_enabled` pauses strategy signals; use the trading kill switch to block monitor orders as well.
 - Each strategy has its own `position_size_pct` cap.
 - Strategies never call the broker directly — they emit signals that flow through
   execution → risk → broker.
@@ -106,7 +115,8 @@ stores the order with `status=risk_rejected` and logs it to the audit trail.
 
 - **Kill switch** (`/api/control` endpoints): Redis-backed, survives restarts, blocks all
   order submission. Does NOT close positions.
-- **Liquidate**: cancels all orders and closes all positions (emergency action).
+- **Liquidate**: submit the reviewed `expected_mode` and reason. Check [per-market verification](docs/webull-architecture.md#emergency-action-contract)
+  for residual orders or positions. An HTTP 200 alone does not confirm that the accounts are flat.
 
 ### Audit log
 
@@ -119,13 +129,28 @@ Strategies live in `app/strategies/` and are registered in
 `app/strategies/registry.py`. Each subclasses `BaseStrategy`, declares its `name`,
 `required_bars`, and `default_params`, and implements `generate_signal(symbol, df)` over
 an OHLCV DataFrame. Backtests additionally support cross-sectional/portfolio, options,
-and event-driven engines (see `CLAUDE.md` for the routing). Backtests charge slippage
-(2 bps) and optional commission on every fill; override per backtest with `slippage_bps`,
+and event-driven engines (see `CLAUDE.md` for the routing). Except for options, backtests charge slippage
+(default 2 bps) and optional commission on every fill; override per backtest with `slippage_bps`,
 `commission_per_trade`, `commission_pct` in its params, or globally via `BACKTEST_*` env vars.
+
+**Compare Backtests** plots percentage returns from each run's starting capital against actual dates.
+The table shows costs already included in the result, both in the instrument's currency and as a share of
+starting capital. Do not subtract them again. Differences in dates, symbols or cost assumptions are flagged.
+New runs save resolved costs and use the settled closing balance for the final chart point. Older runs are
+not rewritten; rerun them when the chart endpoint differs from final equity or cost settings are missing.
+
+Use separate simulations for US and Indian symbols. Each run has one cash balance, with no USD/INR
+conversion. Starting capital must be positive with at most two decimal places. Blank fee fields use
+server defaults; enter zero for an explicit zero charge. Options simulations exclude these fees.
+
+**Profitable runs** is the share of completed runs with a recorded return above zero, among recent
+runs with recorded returns. It is not the win rate of individual trades. A run with no trades has no
+trade win rate. History averages are per run, not portfolio returns or annualized performance.
 
 ## Going Live (read carefully)
 
-**Do NOT skip any step.**
+**Keep this revision in paper evaluation.** Resolve the [release blockers](docs/webull-architecture.md#delivery-checkpoint)
+before considering the following operational checklist. Historical results are not a release gate by themselves.
 
 1. Run in paper mode for at least 2 weeks and confirm strategies behave as expected.
 2. Backtest each strategy on 2+ years of data (rough minimums: Sharpe > 0.5, max DD < 20%).
@@ -137,6 +162,8 @@ and event-driven engines (see `CLAUDE.md` for the routing). Backtests charge sli
 
 ## Documentation
 
+- [Finance comparison](docs/webull-finance.md) and [architecture decisions](docs/webull-architecture.md).
+- [Verification and unresolved order runbook](docs/webull-architecture.md#delivery-checkpoint).
 - [`CLAUDE.md`](./CLAUDE.md) — codebase architecture and conventions.
 - [`DEPLOY.md`](./DEPLOY.md) — cloud deployment walkthrough.
 - `docs/` — supplementary notes.

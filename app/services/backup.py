@@ -38,8 +38,10 @@ from app.core.db import AsyncSessionLocal
 from app.core.logging import get_logger
 from app.core.security import hash_password
 from app.core.models import (
-    Backtest, PriceAlert, Sector, Strategy, Subsector, SubsectorSummary, SubsectorSymbol, User, Watchlist,
+    Backtest, Order, Position, PriceAlert, Sector, Strategy, StrategyStatus, Subsector, SubsectorSummary,
+    SubsectorSymbol, User, Watchlist,
 )
+from app.services import control
 from app.services.control import get_redis
 
 logger = get_logger(__name__)
@@ -205,6 +207,10 @@ async def restore_state(db, snapshot: dict[str, Any]) -> dict[str, int]:
             continue
         cols = {c.name: c for c in model.__table__.columns}
         values = [{k: _coerce(cols[k], v) for k, v in row.items() if k in cols} for row in rows]
+        if model is Strategy:
+            for strategy in values:
+                if strategy.get("status") == StrategyStatus.ACTIVE:
+                    strategy["status"] = StrategyStatus.PAUSED
         if model is User:
             for v in values:                      # no stored hash: a valid-looking random one nobody knows
                 v.setdefault("hashed_password", hash_password(uuid.uuid4().hex + uuid.uuid4().hex))
@@ -397,13 +403,21 @@ async def restore_latest() -> dict[str, int]:
 
 
 async def boot_restore(timeout: float = 90.0) -> None:
-    """On startup: if the database is brand new and a stored copy exists, bring the state back. Never raises."""
+    """Restore only on an empty database, with both trading controls halted before scheduler startup."""
     if not (configured() and settings.backup_autorestore):
         return
     try:
         async with AsyncSessionLocal() as db:
             if not await is_empty(db):
                 return
+            for model in (Order, Position, Strategy, Backtest):
+                if await db.scalar(select(1).select_from(model).limit(1)):
+                    return
+        await control.set_trading_enabled(False, reason="Database recovery: reconcile broker activity before resuming")
+        await control.set_strategies_enabled(False)
+    except Exception as exc:
+        raise RuntimeError("Could not verify database state or halt trading for recovery") from exc
+    try:
         logger.info("state_restore_start", reason="empty database")
         written = await asyncio.wait_for(restore_latest(), timeout)
         logger.info("state_restore_done", rows=sum(written.values()), tables=written)

@@ -31,10 +31,11 @@ npm run build      # outputs frontend/dist (served by FastAPI in prod)
 `app/main.py` mounts `frontend/dist` as static files with an SPA fallback. If `dist`
 doesn't exist (dev/CI), the root path returns a JSON identity response instead.
 
-There is **no automated test suite** — `tests/` contains only an empty `__init__.py`,
-and there is no pytest/CI config. Verify changes by running the API and exercising
-`/api/docs`. Operational actions (kill switch, liquidate, health) are API endpoints
-under `/api/control` and `/api/health`.
+Run `python -m unittest tests.test_order_safety` in an isolated paper environment and
+`python -I scripts/check_order_persistence.py` with local PostgreSQL utilities on PATH.
+The latter creates and stops its own socket-only database. See `docs/webull-architecture.md`
+for isolation commands, recovery semantics and remaining release gates. Do not start the
+scheduler against a configured account for an offline test.
 
 ## Core trading flow
 
@@ -51,12 +52,15 @@ Strategy.generate_signal()  →  execute_order()  →  risk_manager.check_order(
   an OHLCV DataFrame — no I/O. Register new ones in `app/strategies/registry.py`
   (`STRATEGY_REGISTRY`, keyed by `cls.name`); that's all the API and scheduler need to
   pick them up.
-- **`services/execution.py`** — `execute_order()` persists the order as `pending_risk`,
-  runs the risk gate, and only submits to the broker if approved. Rejected orders are
-  stored with `status=risk_rejected` and audited; nothing is silently dropped.
-- **`services/risk.py`** — `RiskManager.check_order()` enforces 8 hard checks in order:
-  kill switch → rate limit → broker reachable → market hours (buys) → daily loss limit →
-  max open positions → position size % → buying power. All limits come from
+- **`services/execution.py`** — `execute_order()` needs a dedicated session. It commits intent
+  before broker dispatch; the caller commits the result. Use `execute_automated_order()` for
+  scheduler jobs so unrelated changes stay in their own transaction. Never repeat an unknown
+  submission. Use `sync_order_status()` for read-only broker lookup.
+- **`services/risk.py`** — `RiskManager.check_order()` enforces the kill switch, same-side
+  order overlap guard, rate limit, broker availability, buy clock, daily loss limit, available
+  long shares, strategy ownership, position count, aggregate size and buying power. Outstanding buys reserve
+  remaining notional and new slots per market/mode. `services/strategy_positions.py` links priced, fully filled
+  strategy entries to local positions. Manual fills invalidate the link. Limits come from
   `app/core/config.py` and apply to **both paper and live**.
 - **`services/broker.py`** — `AlpacaBroker`, a thin async `httpx` wrapper over Alpaca's
   REST API (raw HTTP, not `alpaca-py`, to avoid sync/async mismatch). Singleton via
@@ -140,7 +144,7 @@ data) before trusting a backtest — in-sample optimisation on one stock is most
   `values_callable=lambda x: [e.value for e in x]` so asyncpg sends enum **values**
   (`"pending"`) not names (`"PENDING"`) — keep this on any new `Enum` column or inserts
   break. Enums also use `create_type=False` (migrations own the PG type).
-- **Migrations**: `alembic/versions/` (`0001` … `0011`). Schema changes go through
+- **Migrations**: `alembic/versions/` (`0001` … `0013`). Schema changes go through
   Alembic, never `create_all`. `alembic/env.py` reads `DATABASE_URL` from env.
 - **DB access**: async SQLAlchemy 2.0. Use `AsyncSessionLocal()` from `app/core/db.py`.
   Two URLs in config: `database_url` (asyncpg, app) and `database_url_sync` (psycopg2,
@@ -151,8 +155,8 @@ data) before trusting a backtest — in-sample optimisation on one stock is most
 
 ## Safety model
 
-- **Paper vs live** — `settings.is_live_trading` is true only when BOTH `ALPACA_BASE_URL`
-  is a non-paper URL AND `ALPACA_LIVE_CONFIRMED=true`. Default is paper; never weaken this.
+- **Paper vs live** — live requires the exact Alpaca live origin AND `ALPACA_LIVE_CONFIRMED=true`.
+  Reject other origins and unconfirmed live configurations. Default is paper; never weaken this.
 - **Kill switch** — Redis-backed (survives restarts), checked first in the risk gate.
   Toggle via the `/api/control` endpoints. `emergency_liquidate_all` (execution.py)
   cancels all orders and closes all positions.
@@ -277,8 +281,7 @@ written. **Never stored: password hashes, API keys, tokens.** Restored users get
 - Scheduler job `state_backup` ticks hourly and acts only when `BACKUP_INTERVAL_HOURS` (24) passed since the last check (the free tier
   sleeps, so one long timer would keep resetting). It skips when the data hash is unchanged, refuses an empty database, and refuses a copy
   under 50% of the previous row count (`force` overrides both).
-- `boot_restore()` runs in the lifespan before the scheduler: only when the database is empty (no users, watchlists, price alerts or AI
-  snapshots) and `BACKUP_AUTORESTORE` is on. Restore is one transaction; "missing" tables only add absent rows, the taxonomy is replaced.
+- `boot_restore()` runs before the scheduler only on configured, empty databases without user or trading records. It must halt both controls before download. Selective restores insert active strategies as paused, skip existing rows and replace the taxonomy. Full SQL backups are separate; see `REBUILD.md`.
 - Admin API: `GET /api/admin/backup/status`, `POST /api/admin/backup/run?force=`, `GET /api/admin/backup/download` (plain JSON).
   Status lives in Redis (`backup:status`) and warns when the copy is unencrypted in a public repo.
 - Unconfigured (no repo/token) it is a no-op. Not yet exercised against real GitHub (tested with a fake server). Runbook: `REBUILD.md`.

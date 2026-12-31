@@ -5,8 +5,12 @@ Paper trading is REQUIRED to be explicitly disabled for live trading.
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+PAPER_ORIGIN = "https://paper-api.alpaca.markets"
+LIVE_ORIGIN = "https://api.alpaca.markets"
 
 
 class Settings(BaseSettings):
@@ -48,7 +52,7 @@ class Settings(BaseSettings):
     alpaca_secret_key: str = ""
     # ENTERPRISE SAFETY: paper URL is the default. Changing to live requires
     # BOTH (a) editing this URL and (b) setting ALPACA_LIVE_CONFIRMED=true
-    alpaca_base_url: str = "https://paper-api.alpaca.markets"
+    alpaca_base_url: str = PAPER_ORIGIN
     alpaca_data_url: str = "https://data.alpaca.markets"
     alpaca_live_confirmed: bool = False  # Must be explicitly set to enable live trading
 
@@ -121,6 +125,21 @@ class Settings(BaseSettings):
     backtest_commission_pct: float = 0.0        # percent of notional per fill (e.g. 0.05 = 5 bps)
     backtest_slippage_bps: float = 2.0  # basis points
 
+    @field_validator("alpaca_base_url")
+    @classmethod
+    def validate_trading_origin(cls, value: str) -> str:
+        origin = value.strip().rstrip("/")
+        if origin not in (PAPER_ORIGIN, LIVE_ORIGIN):
+            raise ValueError("Use the Alpaca paper or live trading origin")
+        return origin
+
+    @field_validator("alpaca_live_confirmed")
+    @classmethod
+    def require_live_confirmation(cls, confirmed: bool, info: ValidationInfo) -> bool:
+        if info.data.get("alpaca_base_url") == LIVE_ORIGIN and not confirmed:
+            raise ValueError("Live trading requires explicit ALPACA_LIVE_CONFIRMED or switch to paper")
+        return confirmed
+
     @field_validator("secret_key")
     @classmethod
     def validate_secret_key(cls, v: str) -> str:
@@ -167,7 +186,7 @@ class Settings(BaseSettings):
     def is_live_trading(self) -> bool:
         """True only if URL is live AND explicit confirmation flag set."""
         return (
-            "paper" not in self.alpaca_base_url.lower()
+            self.alpaca_base_url == LIVE_ORIGIN
             and self.alpaca_live_confirmed is True
         )
 

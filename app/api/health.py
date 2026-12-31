@@ -7,6 +7,7 @@ from app.core.db import check_db
 from app.core.schemas import HealthCheck, HealthOverview
 from app.services.broker import AlpacaError, get_broker
 from app.services.control import check_redis
+from app.tasks import monitor_health
 
 router = APIRouter(prefix="/health", tags=["Health"])
 
@@ -39,11 +40,13 @@ async def health_overview() -> HealthOverview:
     except Exception:
         checks["broker"] = HealthCheck(status="unknown", service="alpaca")
 
+    now = datetime.now(timezone.utc)
+    checks["position_monitor"] = monitor_health(now)
     overall = "ok" if all(c.status == "ok" for c in checks.values()) else "degraded"
 
     return HealthOverview(
         status=overall,
-        timestamp=datetime.now(timezone.utc),
+        timestamp=now,
         checks=checks,
     )
 

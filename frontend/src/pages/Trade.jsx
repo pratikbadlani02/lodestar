@@ -7,7 +7,8 @@ import { api } from '../lib/api'
 import { startPolling } from '../lib/polling'
 import ChartWidget from '../components/ChartWidget'
 import { activeCurrency } from '../components/ui/format'
-import { useMarket } from '../lib/MarketContext'
+import { marketOf, useMarket } from '../lib/MarketContext'
+import { useOrderReview } from '../components/OrderReview'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -41,6 +42,11 @@ const OPEN_STATUSES = new Set(['pending_new', 'new', 'accepted', 'submitted', 'p
 
 export default function Trade({ isPaper = false }) {
   const { market } = useMarket()
+  return <MarketTicket key={`${market}-${isPaper}`} market={market} isPaper={isPaper} />
+}
+
+function MarketTicket({ market, isPaper }) {
+  const review = useOrderReview()
   // Watchlist / symbol selection
   const [watchlists, setWatchlists]               = useState([])
   const [activeWatchlistId, setActiveWatchlistId] = useState(null)
@@ -88,47 +94,43 @@ export default function Trade({ isPaper = false }) {
 
   // ── Load quotes + poll ────────────────────────────────────────────────────
 
-  const loadQuotes = useCallback(async (id) => {
-    if (!id) return
-    try {
-      const data = await api.getWatchlistQuotes(id)
-      setQuotes(data)
-      setSelectedSymbol(prev => {
-        if (prev) return prev
-        const syms = Object.keys(data?.quotes || {})
-        return syms.length > 0 ? syms[0] : null
-      })
-    } catch {}
-  }, [])
-
   useEffect(() => {
-    if (!activeWatchlistId) return
     setQuotes(null)
     setSelectedSymbol(null)
-    return startPolling(() => loadQuotes(activeWatchlistId), 10000)   // pauses while the tab is hidden
-  }, [activeWatchlistId, loadQuotes])
+    if (!activeWatchlistId) return
+    let cancelled = false
+    const stop = startPolling(async () => {
+      try {
+        const data = await api.getWatchlistQuotes(activeWatchlistId)
+        if (cancelled) return
+        setQuotes(data)
+        setSelectedSymbol(previous => previous || Object.keys(data?.quotes || {})[0] || null)
+      } catch { if (!cancelled) setQuotes(null) }
+    }, 10000)
+    return () => { cancelled = true; stop() }
+  }, [activeWatchlistId])
 
   // ── Load account + positions + orders ─────────────────────────────────────
 
   const loadAccountData = useCallback(async () => {
     const [acct, pos, ord] = await Promise.allSettled([
-      api.getAccount(),
-      api.getPositions(),
+      api.getAccount(market),
+      api.getPositions(market),
       api.listOrders(50),
     ])
-    if (acct.status === 'fulfilled') setAccount(acct.value)
-    if (pos.status  === 'fulfilled') setPositions(pos.value  || [])
+    const current = acct.status === 'fulfilled' && acct.value?.market === market ? acct.value : null
+    setAccount(current)
+    const matched = current && (!isPaper || current.mode === 'paper')
+    setPositions(matched && pos.status === 'fulfilled' ? pos.value || [] : [])
     if (ord.status  === 'fulfilled') {
-      const all = ord.value || []
+      const all = (ord.value || []).filter(order => marketOf(order.symbol) === market && order.mode === (isPaper ? 'paper' : current?.mode))
       setOrders(all)
-      setHistoryOrders(all.filter(o => ['filled', 'cancelled', 'canceled', 'expired', 'rejected'].includes(o.status)))
+      setHistoryOrders(all.filter(o => ['filled', 'cancelled', 'canceled', 'expired', 'rejected', 'risk_rejected', 'error'].includes(o.status)))
     }
-  }, [])
+  }, [market, isPaper])
 
   useEffect(() => {
-    loadAccountData()
-    const t = setInterval(loadAccountData, 30000)
-    return () => clearInterval(t)
+    return startPolling(loadAccountData, 30000)
   }, [loadAccountData])
 
   // ── Submit order ──────────────────────────────────────────────────────────
@@ -143,22 +145,20 @@ export default function Trade({ isPaper = false }) {
       const payload = {
         symbol:         selectedSymbol,
         side,
-        qty:            parseFloat(qty),
+        qty,
         order_type:     orderType,
         time_in_force:  tif,
         extended_hours: extHours,
       }
-      const needsLimit = orderType === 'limit' || orderType === 'stop_limit'
-      const needsStop  = orderType === 'stop'  || orderType === 'stop_limit'
-      if (needsLimit && limitPrice) payload.limit_price = parseFloat(limitPrice)
-      if (needsStop  && stopPrice)  payload.stop_price  = parseFloat(stopPrice)
-
-      await api.submitOrder(payload)
+      if (needsLimit) payload.limit_price = limitPrice
+      if (needsStop) payload.stop_price = stopPrice
+      const order = await review(payload, { paperOnly: isPaper })
+      if (!order) return
 
       setQty('')
       setLimitPrice('')
       setStopPrice('')
-      setOrderSuccess(`${side === 'buy' ? 'Buy' : 'Sell'} order placed for ${selectedSymbol}`)
+      setOrderSuccess(`${order.mode} ${side} ${selectedSymbol}: ${order.status.replaceAll('_', ' ')}`)
       setTimeout(() => setOrderSuccess(null), 4000)
       await loadAccountData()
     } catch (err) {
@@ -172,19 +172,17 @@ export default function Trade({ isPaper = false }) {
   // ── Quick-close position ──────────────────────────────────────────────────
 
   async function handleClosePosition(p) {
-    const confirmed = window.confirm(
-      `Close entire position: SELL ${p.qty} ${p.symbol} at market?`
-    )
-    if (!confirmed) return
+    setOrderErr(null)
     try {
-      await api.submitOrder({
+      const order = await review({
         symbol:        p.symbol,
         side:          'sell',
-        qty:           parseFloat(p.qty),
+        qty:           p.qty,
         order_type:    'market',
         time_in_force: 'day',
-      })
-      setOrderSuccess(`Sell order placed for ${p.qty} ${p.symbol}`)
+      }, { paperOnly: isPaper })
+      if (!order) return
+      setOrderSuccess(`${order.mode} sell ${p.qty} ${p.symbol}: ${order.status.replaceAll('_', ' ')}`)
       setTimeout(() => setOrderSuccess(null), 4000)
       await loadAccountData()
     } catch (err) {
@@ -198,21 +196,23 @@ export default function Trade({ isPaper = false }) {
   const symbolList = activeWatchlist?.symbols || []
   const selQuote   = selectedSymbol ? (quotes?.quotes?.[selectedSymbol] || {}) : {}
   const selChg     = fmtChgPct(selQuote.change_pct)
-  const refPrice   = side === 'buy' ? selQuote.ask : selQuote.bid
-  const estCost    = qty && refPrice ? parseFloat(qty) * parseFloat(refPrice) : null
+  const quoteAge = Date.now() - Date.parse(selQuote.quote_time)
+  const fresh = quoteAge >= 0 && quoteAge <= 60000
+  const refPrice = fresh ? (side === 'buy' ? selQuote.ask : selQuote.bid) : null
   const openOrders = orders.filter(o => OPEN_STATUSES.has(o.status))
 
   const needsLimit  = orderType === 'limit' || orderType === 'stop_limit'
   const needsStop   = orderType === 'stop'  || orderType === 'stop_limit'
   const isBracket   = orderType === 'bracket'
+  const estimate = needsLimit ? limitPrice : refPrice
+  const estCost = qty && estimate > 0 ? Number(qty) * Number(estimate) : null
 
   // Account derived
-  const acctDayPl    = account?.equity != null && account?.last_equity != null
-    ? Number(account.equity) - Number(account.last_equity)
-    : null
-  const acctDayPlPct = account?.last_equity && acctDayPl != null
-    ? (acctDayPl / Number(account.last_equity)) * 100
-    : null
+  const acctDayPl = account?.day_pl != null ? Number(account.day_pl) : null
+  const priorEquity = Number(account?.equity) - acctDayPl
+  const acctDayPlPct = priorEquity > 0 && acctDayPl != null ? acctDayPl / priorEquity * 100 : null
+  const mismatch = isPaper && account?.mode === 'live'
+  const blocked = !account?.trading_enabled || mismatch
 
   // ── Render ────────────────────────────────────────────────────────────────
 
@@ -300,16 +300,17 @@ export default function Trade({ isPaper = false }) {
       <aside className="lg:w-80 shrink-0 flex flex-col border-t lg:border-t-0 lg:border-l border-surf-2 lg:overflow-y-auto">
 
         {/* Paper trading banner — very top */}
-        {isPaper && (
+        {(isPaper || blocked) && (
           <div className="px-4 py-2.5 bg-warn/20 border-b border-warn/40 text-warn text-xs font-semibold text-center">
-            📄 Paper Trading — trades use simulated account
+            {!account ? 'Account not verified' : mismatch ? 'Paper trading unavailable. The connected account is live.'
+              : blocked ? 'Trading paused' : 'Paper account / No real money'}
           </div>
         )}
 
         {/* Account summary card */}
         <div className="p-4 border-b border-surf-2 bg-surf-1/30">
           <div className="text-[10px] text-ink-4 uppercase tracking-wider font-semibold mb-2">
-            Account: {isPaper ? 'Paper Trading' : 'Live'}
+            Account: {account ? `${account.mode} / ${account.currency}` : 'Unavailable'}
           </div>
           <div className="grid grid-cols-2 gap-2 text-[11px]">
             <div>
@@ -329,7 +330,7 @@ export default function Trade({ isPaper = false }) {
               </div>
             </div>
             <div className="col-span-2">
-              <div className="text-ink-4 mb-0.5">{isPaper ? 'Virtual ' : ''}Buying Power</div>
+              <div className="text-ink-4 mb-0.5">Buying Power</div>
               <div className="font-mono font-semibold text-ink-2">{fmtDollar(account?.buying_power)}</div>
             </div>
           </div>
@@ -453,6 +454,10 @@ export default function Trade({ isPaper = false }) {
                 <span>{side === 'buy' ? 'Ask (ref)' : 'Bid (ref)'}</span>
                 <span className="font-mono">{fmtPrice(refPrice)}</span>
               </div>
+              <div className={fresh ? 'text-ink-4' : 'text-warn'}>
+                {market === 'us' ? 'IEX' : 'Yahoo'} / {Number.isFinite(quoteAge)
+                  ? `${fresh ? '' : 'Stale / '}${new Date(selQuote.quote_time).toLocaleString()}` : 'Quote time unavailable'}
+              </div>
               {estCost != null && (
                 <div className="flex justify-between text-ink-3">
                   <span>Est. {side === 'buy' ? 'Cost' : 'Proceeds'}</span>
@@ -480,15 +485,15 @@ export default function Trade({ isPaper = false }) {
             {/* Submit */}
             <button
               type="submit"
-              disabled={orderSubmitting || !selectedSymbol || isBracket}
+              disabled={blocked || orderSubmitting || !selectedSymbol || isBracket}
               className={`w-full py-2.5 rounded-lg text-sm font-bold text-[#fff] transition disabled:opacity-50 disabled:cursor-not-allowed ${
                 side === 'buy'
                   ? 'bg-up hover:bg-up'
                   : 'bg-down hover:bg-down'
               }`}>
               {orderSubmitting
-                ? 'Placing…'
-                : `${isPaper ? 'Paper ' : ''}Place ${side === 'buy' ? 'Buy' : 'Sell'} Order`
+                ? 'Reviewing...'
+                : `Review ${side} order`
               }
             </button>
           </form>
@@ -549,7 +554,7 @@ export default function Trade({ isPaper = false }) {
                           </td>
                           <td className="py-1.5">
                             <button
-                              onClick={() => handleClosePosition(p)}
+                              disabled={blocked || orderSubmitting} onClick={() => handleClosePosition(p)}
                               title={`Close ${p.symbol}`}
                               className="opacity-0 group-hover:opacity-100 w-5 h-5 flex items-center justify-center rounded text-ink-4 hover:text-down hover:bg-surf-3 transition">
                               <XIcon size={11}/>

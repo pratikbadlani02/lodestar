@@ -37,7 +37,7 @@ export const useStore = create((set, get) => ({
     try { set({ control: await api.getControl() }) } catch {}
   }),
   loadHealth: () => coalesce('health', async () => {
-    try { set({ health: await api.health() }) } catch {}
+    try { set({ health: await api.health() }) } catch { set({ health: null }) }
   }),
 
   // ── Account & positions ──────────────────────────────────
@@ -87,8 +87,13 @@ export const useStore = create((set, get) => ({
   // ── Backtests ────────────────────────────────────────────
   backtests: [],
   backtestsLoaded: false,
+  backtestsError: false,
   loadBacktests: () => coalesce('backtests', async () => {
-    try { set({ backtests: await api.listBacktests() }) } catch {} finally { set({ backtestsLoaded: true }) }
+    try {
+      set({ backtests: await api.listBacktests(), backtestsLoaded: true, backtestsError: false })
+    } catch {
+      set({ backtestsLoaded: true, backtestsError: true })
+    }
   }),
 
   // ── WS connection state ──────────────────────────────────

@@ -24,7 +24,7 @@ from typing import Any
 
 from app.core.logging import get_logger
 from app.core.markets import Market, get_market, meta
-from app.services.broker import AlpacaError
+from app.services.broker import AlpacaError, OrderRefused
 from app.services.control import get_redis
 from app.services.market_calendar import _nse_is_open, _nse_next_open
 from app.services.market_data import get_last_price
@@ -140,7 +140,7 @@ class SimBroker:
         qty = Decimal(str(qty))
         price = Decimal(str(limit_price)) if limit_price is not None else await get_last_price(symbol)
         if price is None or price <= 0:
-            raise AlpacaError(f"sim: no price available for {symbol}")
+            raise OrderRefused(f"sim: no price available for {symbol}")
 
         cash = await self._get_cash()
         positions = await self._get_positions_raw()
@@ -151,19 +151,17 @@ class SimBroker:
         if side == "buy":
             cost = qty * price
             if cost > cash:
-                raise AlpacaError(f"sim: insufficient cash ({cash} < {cost})")
+                raise OrderRefused("sim: insufficient cash")
             new_qty = held + qty
             new_avg = ((held * avg) + cost) / new_qty if new_qty else price
             await self._set_cash(cash - cost)
             await self._save_position(symbol, new_qty, new_avg)
         else:  # sell
-            sell_qty = min(qty, held)
-            if sell_qty <= 0:
-                raise AlpacaError(f"sim: no position to sell in {symbol}")
-            proceeds = sell_qty * price
+            if qty <= 0 or qty > held:
+                raise OrderRefused(f"sim: insufficient shares in {symbol}")
+            proceeds = qty * price
             await self._set_cash(cash + proceeds)
-            await self._save_position(symbol, held - sell_qty, avg)
-            qty = sell_qty
+            await self._save_position(symbol, held - qty, avg)
 
         now = datetime.now(timezone.utc).isoformat()
         oid = f"sim-{uuid.uuid4().hex[:18]}"
@@ -186,6 +184,9 @@ class SimBroker:
 
     async def cancel_all_orders(self) -> None:
         return None
+
+    async def has_open_orders(self) -> bool:
+        return False
 
     async def close_all_positions(self, cancel_orders: bool = True) -> list[dict]:
         raw = await self._get_positions_raw()

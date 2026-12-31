@@ -13,36 +13,17 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.logging import get_logger
-from app.core.models import OrderSide, OrderType, Position, Strategy
+from app.core.markets import Market
+from app.core.models import Order, OrderSide, OrderStatus, Position, Strategy, TradingMode
 from app.services.alerts import emit_alert
 from app.services.broker import AlpacaError, get_broker
-from app.services.execution import execute_order
+from app.services.execution import SUBMITTED_STATUSES, execute_automated_order
+from app.services.strategy_positions import account_identity, managed_positions
 from app.services.websocket import emit as ws_emit
 
 logger = get_logger(__name__)
-
-
-async def update_position_targets(
-    db: AsyncSession,
-    position: Position,
-    strategy: Strategy | None,
-    entry_price: Decimal,
-) -> None:
-    """Set stop/target prices on a position based on its strategy config."""
-    if strategy is None:
-        return
-
-    if strategy.stop_loss_pct:
-        sl_pct = Decimal(str(strategy.stop_loss_pct)) / Decimal("100")
-        position.stop_loss_price = entry_price * (Decimal("1") - sl_pct)
-
-    if strategy.take_profit_pct:
-        tp_pct = Decimal(str(strategy.take_profit_pct)) / Decimal("100")
-        position.take_profit_price = entry_price * (Decimal("1") + tp_pct)
-
-    position.highest_price = entry_price
-    await db.flush()
 
 
 async def monitor_positions(db: AsyncSession) -> dict:
@@ -51,38 +32,46 @@ async def monitor_positions(db: AsyncSession) -> dict:
 
     try:
         broker_positions = await broker.get_positions()
+        account_id = account_identity(await broker.get_account(), Market.US) if broker_positions else None
     except AlpacaError as e:
         logger.error("monitor_broker_error", error=str(e))
         return {"status": "broker_error", "error": str(e)}
 
+    mode = TradingMode.LIVE if settings.is_live_trading else TradingMode.PAPER
     triggered = 0
     checked = 0
+    failed = 0
 
     for bp in broker_positions:
         symbol = bp.get("symbol")
         current_price = Decimal(str(bp.get("current_price", 0)))
         qty = Decimal(str(bp.get("qty", 0)))
 
-        if current_price <= 0 or qty == 0:
+        if not account_id or current_price <= 0 or qty <= 0 or bp.get("side") == "short":
             continue
 
         # Find local position record (for our stop/target prices)
-        result = await db.execute(select(Position).where(Position.symbol == symbol))
+        result = await db.execute(managed_positions(mode).where(
+            Position.symbol == symbol, Order.broker_account_id == account_id,
+        ))
         pos = result.scalar_one_or_none()
 
-        if not pos or not pos.strategy_id:
+        if (not pos or not pos.strategy_id or pos.qty != qty or not bp.get("avg_entry_price")
+            or pos.avg_entry_price != Decimal(str(bp["avg_entry_price"]))):
             continue
 
         # Get strategy for trailing stop config
         strat_result = await db.execute(select(Strategy).where(Strategy.id == pos.strategy_id))
         strategy = strat_result.scalar_one_or_none()
 
+        if not (pos.stop_loss_price or pos.take_profit_price or
+                (strategy and (strategy.trailing_stop_pct or (strategy.max_hold_days and pos.opened_at)))):
+            continue
         checked += 1
         trigger_reason = None
 
         # Update highest seen price (for trailing)
-        if pos.highest_price is None or current_price > pos.highest_price:
-            pos.highest_price = current_price
+        highest = max(pos.highest_price or current_price, current_price)
 
         # Stop loss
         if pos.stop_loss_price and current_price <= pos.stop_loss_price:
@@ -93,9 +82,9 @@ async def monitor_positions(db: AsyncSession) -> dict:
             trigger_reason = f"take_profit hit at {current_price} (target {pos.take_profit_price})"
 
         # Trailing stop
-        elif strategy and strategy.trailing_stop_pct and pos.highest_price:
+        elif strategy and strategy.trailing_stop_pct:
             trail_pct = Decimal(str(strategy.trailing_stop_pct)) / Decimal("100")
-            trail_price = pos.highest_price * (Decimal("1") - trail_pct)
+            trail_price = highest * (Decimal("1") - trail_pct)
             if current_price <= trail_price:
                 trigger_reason = (
                     f"trailing_stop hit: current {current_price} <= "
@@ -108,7 +97,9 @@ async def monitor_positions(db: AsyncSession) -> dict:
             if held >= strategy.max_hold_days:
                 trigger_reason = f"max_hold_days reached ({held}/{strategy.max_hold_days})"
 
-        if trigger_reason:
+        if not trigger_reason:
+            pos.highest_price = highest
+        else:
             triggered += 1
             logger.warning(
                 "position_target_triggered",
@@ -118,28 +109,38 @@ async def monitor_positions(db: AsyncSession) -> dict:
 
             # Submit closing order (reverse side)
             try:
-                await execute_order(
-                    db=db, symbol=symbol, side=OrderSide.SELL,
-                    qty=qty.copy_abs(), order_type=OrderType.MARKET,
+                order = await execute_automated_order(
+                    symbol=symbol, side=OrderSide.SELL,
+                    qty=qty.copy_abs(),
                     reference_price=current_price,
                     strategy_id=pos.strategy_id,
                     actor=f"stop_monitor:{strategy.name if strategy else 'unknown'}",
                 )
 
+                closed = order.status == OrderStatus.FILLED and order.filled_qty == qty
+                if order.status not in SUBMITTED_STATUSES:
+                    failed += 1
+                status = order.status.value
+                title = "Position closed" if closed else f"Exit order {status.replace('_', ' ')}"
+                metadata = {"symbol": symbol, "current_price": str(current_price), "status": status, "id": str(order.id)}
                 await emit_alert(
-                    db, severity="warning", category="risk",
-                    title=f"Position closed: {symbol}",
-                    message=trigger_reason,
-                    metadata={"symbol": symbol, "current_price": str(current_price)},
+                    db, severity="warning" if order.status in SUBMITTED_STATUSES else "critical", category="risk",
+                    title=f"{title}: {symbol}",
+                    message=f"{trigger_reason}: {order.reason}" if order.reason else trigger_reason,
+                    metadata=metadata,
                 )
-
-                await ws_emit("position_closed", {
-                    "symbol": symbol,
-                    "reason": trigger_reason,
-                    "price": str(current_price),
+                await ws_emit("position_closed" if closed else "order_update", {
+                    **metadata, "reason": trigger_reason, "price": str(current_price),
+                    "filled_qty": str(order.filled_qty),
                 })
             except Exception as e:
+                failed += 1
                 logger.error("auto_close_failed", symbol=symbol, error=str(e))
 
     await db.commit()
-    return {"status": "ok", "checked": checked, "triggered": triggered}
+    return {
+        "status": "exit_error" if failed else "ok",
+        "checked": checked,
+        "positions": len(broker_positions),
+        "triggered": triggered,
+    }

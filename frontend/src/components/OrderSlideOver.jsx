@@ -7,10 +7,12 @@ import { useEffect, useState } from 'react'
 import { X, Send } from 'lucide-react'
 import { useSymbol } from '../lib/SymbolContext'
 import { api } from '../lib/api'
+import { useOrderReview } from './OrderReview'
 import { startPolling } from '../lib/polling'
 import { fmt, fmtSigned, fmtSignedPct, signClass, activeCurrency } from './ui/format'
 
 export default function OrderSlideOver() {
+  const review = useOrderReview()
   const { symbol } = useSymbol()
   const [open, setOpen] = useState(false)
   const [side, setSide] = useState('buy')
@@ -79,15 +81,16 @@ export default function OrderSlideOver() {
       const payload = {
         symbol,
         side,
-        qty: Number(qty),
+        qty,
         order_type: orderType,
         time_in_force: tif,
         extended_hours: extHours,
       }
-      if ((orderType === 'limit' || orderType === 'stop_limit') && limit) payload.limit_price = Number(limit)
-      if ((orderType === 'stop' || orderType === 'stop_limit') && stop) payload.stop_price = Number(stop)
-      await api.submitOrder(payload)
-      setOk(`${side.toUpperCase()} ${qty} ${symbol} placed`)
+      if (needsLimit) payload.limit_price = limit
+      if (needsStop) payload.stop_price = stop
+      const order = await review(payload)
+      if (!order) return
+      setOk(`${side.toUpperCase()} ${qty} ${symbol}: ${order.status.replaceAll('_', ' ')}`)
       setQty(''); setLimit(''); setStop('')
       setTimeout(() => { setOk(null); setOpen(false) }, 1800)
     } catch (e2) {
@@ -100,7 +103,7 @@ export default function OrderSlideOver() {
 
   const needsLimit = orderType === 'limit' || orderType === 'stop_limit'
   const needsStop = orderType === 'stop' || orderType === 'stop_limit'
-  const estCost = Number(qty || 0) * Number(limit || snap?.last || 0)
+  const estCost = Number(qty || 0) * Number((needsLimit ? limit : snap?.last) || 0)
   const up = (snap?.change ?? 0) >= 0
 
   if (!open) return null
@@ -255,7 +258,7 @@ export default function OrderSlideOver() {
                 : 'bg-down-grad shadow-glow-down hover:brightness-110'
             } text-[#fff] disabled:opacity-50 disabled:cursor-not-allowed`}
           >
-            {submitting ? 'Submitting…' : `${side.toUpperCase()} ${symbol}`}
+            {submitting ? 'Reviewing...' : `Review ${side} ${symbol}`}
           </button>
           <div className="text-2xs text-ink-5 text-center mt-2 tracking-wider">
             <kbd className="bg-white/[0.04] border border-white/[0.06] rounded px-1 py-px font-mono">⇧B</kbd>

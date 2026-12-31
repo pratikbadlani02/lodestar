@@ -145,6 +145,7 @@ class Order(Base):
     id:              Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
     client_order_id: Mapped[str]       = mapped_column(String(64), unique=True, nullable=False)
     broker_order_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, unique=True)
+    broker_account_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     strategy_id:     Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("strategies.id"), nullable=True)
     mode:            Mapped[TradingMode] = mapped_column(Enum(TradingMode, name="tradingmode", create_type=False, values_callable=lambda x: [e.value for e in x]), nullable=False)
     symbol:          Mapped[str]       = mapped_column(String(20), nullable=False, index=True)
@@ -165,6 +166,7 @@ class Order(Base):
 
 class Position(Base):
     __tablename__ = "positions"
+    entry_order_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("orders.id"), unique=True, nullable=True)
     id:              Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
     symbol:          Mapped[str]       = mapped_column(String(20), unique=True, nullable=False)
     qty:             Mapped[Decimal]   = mapped_column(Numeric(20, 8), nullable=False)

@@ -20,6 +20,7 @@ from app.core.config import settings
 from app.core.db import AsyncSessionLocal
 from app.core.logging import get_logger
 from app.core.markets import detect_market
+from app.core.schemas import HealthCheck, MonitorCoverage
 from app.core.models import (
     AccountSnapshot, Backtest, BacktestStatus, BacktestTrade,
     Order, OrderSide, OrderStatus, Position, PriceAlert, Strategy,
@@ -30,11 +31,12 @@ from app.services.backtester import create_engine
 from app.services.costs import CostModel
 from app.services.broker import AlpacaError, get_broker
 from app.services.control import is_strategies_enabled
-from app.services.execution import execute_order, sync_order_status
+from app.services.execution import SUBMITTED_STATUSES, UNCERTAIN_REASONS, WORKING_STATUSES, execute_automated_order, sync_order_status
 from app.services.market_calendar import is_market_open, is_trading_day
 from app.services.market_data import fetch_and_store_bars, get_bars_df
 from app.services.optimizer import run_optimization
-from app.services.position_monitor import monitor_positions, update_position_targets
+from app.services.position_monitor import monitor_positions
+from app.services.backtest_metrics import stored_curve
 from app.services.websocket import emit as ws_emit
 from app.strategies.base import SignalType
 from app.strategies.registry import get_strategy
@@ -125,9 +127,11 @@ async def run_active_strategies() -> dict:
                     held_row = (await db.execute(
                         select(Position).where(Position.symbol == symbol.upper())
                     )).scalar_one_or_none()
-                    held_qty = int(held_row.qty) if held_row is not None and held_row.qty and held_row.qty > 0 else 0
+                    held_qty = held_row.qty if held_row is not None and held_row.qty > 0 else 0
                     is_exit = signal.signal in (SignalType.SELL, SignalType.CLOSE)
-                    if (signal.signal == SignalType.BUY and held_qty > 0) or (is_exit and held_qty <= 0):
+                    if is_exit and (not held_row or held_row.strategy_id != strat.id or held_qty <= 0):
+                        continue
+                    if signal.signal == SignalType.BUY and held_qty > 0:
                         continue
                     signals_count += 1
 
@@ -140,22 +144,14 @@ async def run_active_strategies() -> dict:
                         continue
 
                     side = OrderSide.BUY if signal.signal == SignalType.BUY else OrderSide.SELL
-                    order = await execute_order(
-                        db=db, symbol=symbol, side=side, qty=Decimal(qty),
+                    order = await execute_automated_order(
+                        symbol=symbol, side=side, qty=Decimal(qty),
                         reference_price=signal.price, strategy_id=strat.id,
                         actor=f"strategy:{strat.name}",
                     )
-                    if order.status != OrderStatus.RISK_REJECTED:
+                    if order.status in SUBMITTED_STATUSES:
                         orders_count += 1
                         await asyncio.sleep(0.1)
-                        pos_result = await db.execute(
-                            select(Position).where(Position.symbol == symbol.upper())
-                        )
-                        pos = pos_result.scalar_one_or_none()
-                        if pos:
-                            pos.strategy_id = strat.id
-                            await update_position_targets(db, pos, strat, signal.price)
-
                         await ws_emit("strategy_signal", {
                             "strategy": strat.name, "symbol": symbol,
                             "signal": signal.signal.value, "reason": signal.reason,
@@ -179,34 +175,71 @@ async def run_active_strategies() -> dict:
 
 
 # ─── POSITION MONITOR (stop loss / take profit) ─────────────────────────────
+_last_monitor_run: HealthCheck | None = None
+_last_monitor_coverage: MonitorCoverage | None = None
+
+
+def monitor_coverage() -> MonitorCoverage | None:
+    return _last_monitor_coverage
+
+
+def monitor_health(now: datetime) -> HealthCheck:
+    last = _last_monitor_run
+    if not last or not last.last_run_at:
+        return HealthCheck(status="unknown", service="position_monitor")
+    if not timedelta(0) <= now - last.last_run_at <= timedelta(seconds=90):
+        return last.model_copy(update={"status": "stale"})
+    return last
+
+
 async def monitor_open_positions() -> dict:
-    async with AsyncSessionLocal() as db:
-        return await monitor_positions(db)
+    global _last_monitor_run, _last_monitor_coverage
+    status = "fail"
+    result = {}
+    try:
+        async with AsyncSessionLocal() as db:
+            result = await monitor_positions(db)
+        if result.get("status") == "ok":
+            status = "ok"
+        return result
+    finally:
+        now = datetime.now(timezone.utc)
+        _last_monitor_run = HealthCheck(status=status, service="position_monitor", last_run_at=now)
+        _last_monitor_coverage = MonitorCoverage(
+            checked=result["checked"], positions=result["positions"], last_run_at=now,
+        ) if status == "ok" else None
 
 
 # ─── ORDER SYNC ─────────────────────────────────────────────────────────────
 async def sync_open_orders() -> dict:
     async with AsyncSessionLocal() as db:
-        result = await db.execute(
-            select(Order).where(Order.status.in_([
-                OrderStatus.SUBMITTED, OrderStatus.ACCEPTED, OrderStatus.PARTIALLY_FILLED,
-            ]))
+        now = datetime.now(timezone.utc)
+        recent_unknown = Order.reason.in_(UNCERTAIN_REASONS) & Order.submitted_at.between(
+            now - timedelta(minutes=15), now - timedelta(minutes=1),
         )
-        orders = list(result.scalars().all())
-        for o in orders:
-            try:
-                old_status = o.status
-                await sync_order_status(db, o)
-                if o.status != old_status:
+        order_ids = (await db.scalars(
+            select(Order.id).where(Order.status.in_(WORKING_STATUSES) | recent_unknown)
+        )).all()
+    synced = 0
+    for order_id in order_ids:
+        try:
+            async with AsyncSessionLocal() as db:
+                order = await db.get(Order, order_id)
+                if order is None:
+                    continue
+                previous = (order.status, order.filled_qty)
+                await sync_order_status(db, order)
+                await db.commit()
+                synced += 1
+                if (order.status, order.filled_qty) != previous:
                     await ws_emit("order_update", {
-                        "id": str(o.id), "symbol": o.symbol,
-                        "status": o.status.value,
-                        "filled_qty": str(o.filled_qty),
+                        "id": str(order_id), "symbol": order.symbol,
+                        "status": order.status.value,
+                        "filled_qty": str(order.filled_qty),
                     })
-            except Exception as e:
-                logger.error("order_sync_failed", order_id=str(o.id), error=str(e))
-        await db.commit()
-        return {"synced": len(orders)}
+        except Exception as failure:
+            logger.error("order_sync_failed", order_id=str(order_id), error_type=type(failure).__name__)
+    return {"synced": synced}
 
 
 # ─── ACCOUNT SNAPSHOT ───────────────────────────────────────────────────────
@@ -434,7 +467,7 @@ async def run_backtest(backtest_id: UUID) -> dict:
                 bt.win_rate_pct = res["win_rate_pct"]
                 bt.total_trades = res["total_trades"]
                 bt.total_costs = res.get("total_costs")
-                bt.equity_curve = res["equity_curve"][:5000]
+                bt.equity_curve = stored_curve(res["equity_curve"])
                 bt.completed_at = datetime.now(timezone.utc)
                 await db.commit()
                 await ws_emit("backtest_completed", {
@@ -455,7 +488,7 @@ async def run_backtest(backtest_id: UUID) -> dict:
                 bt.win_rate_pct = res["win_rate_pct"]
                 bt.total_trades = res["total_trades"]
                 bt.total_costs = res.get("total_costs")
-                bt.equity_curve = res["equity_curve"][:5000]
+                bt.equity_curve = stored_curve(res["equity_curve"])
                 bt.completed_at = datetime.now(timezone.utc)
                 await db.commit()
                 await ws_emit("backtest_completed", {
@@ -521,94 +554,25 @@ async def run_backtest(backtest_id: UUID) -> dict:
                 await _persist(res)
                 return {"status": "completed", "return_pct": float(bt.total_return_pct)}
 
-            all_trades: list = []
-            combined_curve: list[dict] = []
-            final_equities: list[float] = []
-            total_costs = Decimal("0")
-
             # Indicators need history before the first trading day: load enough
             # warm-up bars (calendar days ≈ 1.6 × bars) and let the engine trade
             # only from start_date. Without it the first N bars were thrown away.
             warmup_days = int(get_strategy(bt.strategy_type, bt.params).required_bars * 1.6) + 10
-            for symbol in bt.symbols:
-                fetch_start = bt.start_date - timedelta(days=max(60, warmup_days))
-                await fetch_and_store_bars(
-                    db, symbol=symbol, timeframe="1Day", start=fetch_start,
-                )
-
-                df = await get_bars_df(
-                    db, symbol=symbol, timeframe="1d",
-                    start=fetch_start, end=bt.end_date,
-                )
-
-                eval_from = pd.Timestamp(bt.start_date)
-                eval_from = eval_from.tz_localize("UTC") if eval_from.tzinfo is None else eval_from.tz_convert("UTC")
-                if int((pd.to_datetime(df["time"], utc=True) >= eval_from).sum()) < 50:
-                    logger.warning("backtest_insufficient_data",
-                                   symbol=symbol, bars=len(df))
-                    continue
-
-                # Push CPU-bound simulation into a worker thread.
-                def _simulate(df=df, symbol=symbol):
-                    engine = create_engine(
-                        strategy_type=bt.strategy_type, params=bt.params,
-                        initial_capital=bt.initial_capital / Decimal(len(bt.symbols)),
-                    )
-                    return engine.run(symbol=symbol, df=df, eval_start=bt.start_date)
-
-                res = await asyncio.to_thread(_simulate)
-                all_trades.extend(res["trades"])
-                final_equities.append(float(res["final_equity"]))
-                total_costs += res.get("total_costs", Decimal("0"))
-                combined_curve.extend(res["equity_curve"])
-
-            if not final_equities:
+            symbol, = bt.symbols
+            fetch_start = bt.start_date - timedelta(days=max(60, warmup_days))
+            await fetch_and_store_bars(db, symbol=symbol, timeframe="1Day", start=fetch_start)
+            df = await get_bars_df(db, symbol=symbol, timeframe="1d", start=fetch_start, end=bt.end_date)
+            eval_from = pd.to_datetime(bt.start_date, utc=True)
+            if df.empty or int((pd.to_datetime(df["time"], utc=True) >= eval_from).sum()) < 50:
                 bt.status = BacktestStatus.FAILED
                 bt.error = "No symbols had sufficient data"
                 await db.commit()
                 return {"status": "failed"}
 
-            total_final = sum(final_equities)
-            total_return = (total_final / float(bt.initial_capital) - 1.0) * 100
-
-            for t in all_trades:
-                db.add(BacktestTrade(backtest_id=bt.id, **t))
-
-            winners = [t for t in all_trades if t.get("pnl") and float(t["pnl"]) > 0]
-            win_rate = (len(winners) / len(all_trades) * 100) if all_trades else 0.0
-
-            bt.status = BacktestStatus.COMPLETED
-            bt.final_equity = Decimal(str(round(total_final, 2)))
-            bt.total_return_pct = Decimal(str(round(total_return, 4)))
-            bt.win_rate_pct = Decimal(str(round(win_rate, 4)))
-            bt.total_trades = len(all_trades)
-            bt.total_costs = total_costs
-            bt.equity_curve = combined_curve[:5000]
-            bt.completed_at = datetime.now(timezone.utc)
-
-            if combined_curve:
-                import math
-                import numpy as np
-                eqs = np.array([e["equity"] for e in combined_curve])
-                rets = np.diff(eqs) / eqs[:-1]
-                rets = rets[~np.isnan(rets) & ~np.isinf(rets)]
-                if len(rets) > 1 and rets.std() > 0:
-                    bt.sharpe_ratio = Decimal(str(round(
-                        (rets.mean() / rets.std()) * math.sqrt(252), 4
-                    )))
-                peak = np.maximum.accumulate(eqs)
-                dd = (eqs - peak) / peak
-                bt.max_drawdown_pct = Decimal(str(round(
-                    abs(dd.min()) * 100 if len(dd) else 0, 4
-                )))
-
-            await db.commit()
-            await ws_emit("backtest_completed", {
-                "id": str(bt.id),
-                "return_pct": float(bt.total_return_pct),
-                "trades": bt.total_trades,
-            })
-            return {"status": "completed", "return_pct": total_return}
+            engine = create_engine(strategy_type=bt.strategy_type, params=bt.params, initial_capital=bt.initial_capital)
+            res = await asyncio.to_thread(engine.run, symbol=symbol, df=df, eval_start=bt.start_date)
+            await _persist(res)
+            return {"status": "completed", "return_pct": float(bt.total_return_pct)}
 
         except Exception as e:
             logger.error("backtest_failed", error=str(e))

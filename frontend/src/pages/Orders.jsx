@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { RefreshCw, Plus, ListOrdered } from 'lucide-react'
 import { api } from '../lib/api'
+import { useOrderReview } from '../components/OrderReview'
+import { currencySymbolOf, marketOf } from '../lib/MarketContext'
 import { toast } from '../lib/toast'
 import { useStore, selectOrders, selectOrdersLoaded } from '../lib/store'
 import {
@@ -8,7 +10,11 @@ import {
   Input, Select, Checkbox, FormField, Alert, StatusBadge, SkeletonRows,
 } from '../components/ui/primitives'
 import EmptyState from '../components/ui/EmptyState'
-import { fmtPrice } from '../components/ui/format'
+
+const uncertain = order => ['awaiting_broker', 'broker_outcome_unknown'].includes(order.reason)
+const canSync = order => marketOf(order.symbol) === 'us' && (
+  ['submitted', 'accepted', 'partially_filled'].includes(order.status) || uncertain(order)
+)
 
 export default function Orders() {
   // Orders come from the global store; WS pushes updates on order_update events
@@ -16,12 +22,29 @@ export default function Orders() {
   const orders = useStore(selectOrders)
   const ordersLoaded = useStore(selectOrdersLoaded)
   const [showSubmit, setShowSubmit] = useState(false)
+  const [role, setRole] = useState(null)
+  const [syncing, setSyncing] = useState(null)
+  const admin = role === 'admin'
   const loading = !ordersLoaded && orders.length === 0
 
+  useEffect(() => {
+    let active = true
+    api.getMe().then(user => { if (active) setRole(user.role) })
+      .catch(() => { if (active) setRole('unavailable') })
+    return () => { active = false }
+  }, [])
+
   async function sync(id) {
-    await api.syncOrder(id)
-    // Trigger a manual refresh in case the broker doesn't push a WS update
-    useStore.getState().loadOrders()
+    if (!admin || syncing) return
+    setSyncing(id)
+    try {
+      const order = await api.syncOrder(id)
+      if (uncertain(order)) {
+        toast.warn('Order still unconfirmed', { description: 'Check the broker using the client reference before placing another order.' })
+      } else toast.info(`Order ${order.status.replaceAll('_', ' ')}`)
+      useStore.getState().loadOrders()
+    } catch (error) { toast.apiError(error, 'Could not verify order status') }
+    finally { setSyncing(null) }
   }
 
   return (
@@ -29,12 +52,12 @@ export default function Orders() {
       <PageHeader
         icon={ListOrdered}
         title="Orders"
-        subtitle="All order activity — manual and strategy-generated"
-        actions={
+        subtitle={role === 'viewer' ? 'Read-only order activity' : role === 'unavailable' ? 'Account permissions unavailable' : 'Manual and strategy order activity'}
+        actions={admin && (
           <Button variant="primary" icon={Plus} onClick={() => setShowSubmit(true)}>
             Manual Order
           </Button>
-        }
+        )}
       />
 
       <Card className="overflow-hidden">
@@ -44,9 +67,7 @@ export default function Orders() {
           <EmptyState
             icon={ListOrdered}
             title="No orders yet"
-            body="Orders placed manually or by a strategy will appear here. Try the quick-trade ticket (⇧B / ⇧S) to place your first."
-            action={() => window.dispatchEvent(new CustomEvent('order-ticket:open', { detail: { side: 'buy' } }))}
-            actionLabel="Open order ticket"
+            body="No manual or strategy orders recorded."
           />
         ) : (
           <div className="overflow-x-auto">
@@ -55,6 +76,7 @@ export default function Orders() {
                 <tr>
                   <th className="text-left">Time</th>
                   <th className="text-left">Symbol</th>
+                  <th className="text-left">Mode</th>
                   <th className="text-left">Side</th>
                   <th className="text-right">Qty</th>
                   <th className="text-right">Filled</th>
@@ -69,19 +91,24 @@ export default function Orders() {
                   <tr key={o.id}>
                     <td className="text-ink-3 font-mono tabular text-xs">{new Date(o.submitted_at).toLocaleString()}</td>
                     <td className="font-mono font-semibold">{o.symbol}</td>
+                    <td className={`uppercase text-xs ${o.mode === 'live' ? 'text-warn' : 'text-ink-3'}`}>{o.mode}</td>
                     <td className={`font-mono font-semibold ${o.side === 'buy' ? 'text-up' : 'text-down'}`}>
                       {o.side.toUpperCase()}
                     </td>
                     <td className="text-right font-mono tabular">{o.qty}</td>
                     <td className="text-right font-mono tabular">{o.filled_qty}</td>
                     <td className="text-right font-mono tabular">
-                      {o.avg_fill_price ? fmtPrice(o.avg_fill_price) : <span className="text-ink-5">—</span>}
+                      {o.avg_fill_price ? `${currencySymbolOf(o.symbol)}${Number(o.avg_fill_price).toLocaleString(undefined, { maximumFractionDigits: 8 })}` : <span className="text-ink-5">—</span>}
                     </td>
                     <td><StatusBadge status={o.status} /></td>
-                    <td className="text-ink-4 text-xs truncate max-w-xs" title={o.reason}>{o.reason || '—'}</td>
+                    <td className="text-ink-4 text-xs max-w-xs" title={o.reason}>
+                      {uncertain(o) ? (
+                        <div className="text-warn">Unconfirmed at broker<div className="font-mono text-ink-3 select-all break-all">{o.client_order_id}</div></div>
+                      ) : o.reason?.replaceAll('_', ' ') || '—'}
+                    </td>
                     <td>
-                      {['submitted', 'accepted', 'partially_filled'].includes(o.status) && (
-                        <IconButton icon={RefreshCw} label="Sync order" size="sm" onClick={() => sync(o.id)} />
+                      {admin && canSync(o) && (
+                        <IconButton icon={RefreshCw} label={`Sync ${o.symbol} order`} disabled={!!syncing} size="sm" onClick={() => sync(o.id)} />
                       )}
                     </td>
                   </tr>
@@ -92,12 +119,13 @@ export default function Orders() {
         )}
       </Card>
 
-      {showSubmit && <SubmitModal onClose={() => setShowSubmit(false)} onSubmitted={() => { setShowSubmit(false); useStore.getState().loadOrders() }} />}
+      {showSubmit && <SubmitModal onClose={() => setShowSubmit(false)} onSubmitted={() => setShowSubmit(false)} />}
     </PageShell>
   )
 }
 
 function SubmitModal({ onClose, onSubmitted }) {
+  const review = useOrderReview()
   const [symbol, setSymbol] = useState('')
   const [side, setSide] = useState('buy')
   const [qty, setQty] = useState('1')
@@ -117,13 +145,14 @@ function SubmitModal({ onClose, onSubmitted }) {
     setSubmitting(true); setErr(null)
     try {
       const payload = {
-        symbol: symbol.toUpperCase(), side, qty: parseFloat(qty),
+        symbol, side, qty,
         order_type: orderType, time_in_force: tif, extended_hours: extendedHours,
       }
-      if (needsLimit && limitPrice) payload.limit_price = parseFloat(limitPrice)
-      if (needsStop  && stopPrice)  payload.stop_price  = parseFloat(stopPrice)
-      await api.submitOrder(payload)
-      toast.success(`${side.toUpperCase()} ${qty} ${symbol.toUpperCase()} placed`, {
+      if (needsLimit) payload.limit_price = limitPrice
+      if (needsStop) payload.stop_price = stopPrice
+      const order = await review(payload)
+      if (!order) return
+      toast.success(`${side.toUpperCase()} ${qty} ${order.symbol}: ${order.status.replaceAll('_', ' ')}`, {
         description: `${orderType} · ${tif.toUpperCase()}`,
       })
       onSubmitted()
@@ -143,7 +172,7 @@ function SubmitModal({ onClose, onSubmitted }) {
         <>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button variant={side === 'buy' ? 'up' : 'down'} onClick={submit} disabled={submitting}>
-            {submitting ? 'Submitting…' : `${side.toUpperCase()} ${symbol || '—'}`}
+            {submitting ? 'Reviewing...' : `Review ${side}`}
           </Button>
         </>
       }

@@ -69,7 +69,7 @@ export const api = {
   resume: () => request('POST', '/control/resume'),
   pauseStrategies: () => request('POST', '/control/strategies/pause'),
   resumeStrategies: () => request('POST', '/control/strategies/resume'),
-  liquidate: (reason) => request('POST', '/control/liquidate', { reason }),
+  liquidate: (reason, expected_mode) => request('POST', '/control/liquidate', { reason, expected_mode }),
 
   getMarkets: () => request('GET', '/market/markets'),
   getAccount: (market) => request('GET', `/account${market ? `?market=${market}` : ''}`),

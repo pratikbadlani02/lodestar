@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import Layout from './components/Layout'
+import { OrderReviewProvider } from './components/OrderReview'
 import { SkeletonRows } from './components/ui/primitives'
 
 // Eager — small + needed first
@@ -87,7 +88,7 @@ export default function App() {
 
       {/* Layout is unauthenticated — anonymous users see the public pages.
           Private pages are individually wrapped in <Private>. */}
-      <Route path="/" element={<Layout />}>
+      <Route path="/" element={<OrderReviewProvider><Layout /></OrderReviewProvider>}>
         {/* Public landing: market overview */}
         <Route index                          element={<S><Market /></S>} />
         <Route path="learn"                   element={<S><Learn /></S>} />

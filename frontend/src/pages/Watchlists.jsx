@@ -8,6 +8,7 @@ import { api, DEFAULT_LIST_ID } from '../lib/api'
 import { startPolling } from '../lib/polling'
 import { WATCH_EVENT } from '../lib/marketDefaults'
 import { toast } from '../lib/toast'
+import { useOrderReview } from '../components/OrderReview'
 import {
   PageShell, PageHeader, Card, Button, IconButton, Modal, Pill, TabStrip, Sparkline,
   Input, Textarea, Select, FormField, Alert, SkeletonRows,
@@ -674,10 +675,14 @@ function CreateModal({ onClose, onCreate }) {
 }
 
 function QuickTradeModal({ symbol, onClose }) {
+  const review = useOrderReview()
   const [side, setSide] = useState('buy')
   const [qty, setQty] = useState('1')
   const [orderType, setOrderType] = useState('market')
   const [limitPrice, setLimitPrice] = useState('')
+  const [stopPrice, setStopPrice] = useState('')
+  const needsLimit = ['limit', 'stop_limit'].includes(orderType)
+  const needsStop = ['stop', 'stop_limit'].includes(orderType)
   const [tif, setTif] = useState('day')
   const [err, setErr] = useState(null)
   const [done, setDone] = useState(null)
@@ -686,9 +691,11 @@ function QuickTradeModal({ symbol, onClose }) {
   async function submit(e) {
     e.preventDefault(); setErr(null); setSubmitting(true)
     try {
-      const payload = { symbol, side, qty: parseFloat(qty), order_type: orderType, time_in_force: tif }
-      if (orderType !== 'market' && limitPrice) payload.limit_price = parseFloat(limitPrice)
-      const order = await api.submitOrder(payload)
+      const payload = { symbol, side, qty, order_type: orderType, time_in_force: tif }
+      if (needsLimit) payload.limit_price = limitPrice
+      if (needsStop) payload.stop_price = stopPrice
+      const order = await review(payload)
+      if (!order) return
       setDone(order.status)
     } catch (e2) {
       const detail = e2.detail?.detail || e2.message
@@ -705,7 +712,7 @@ function QuickTradeModal({ symbol, onClose }) {
         <>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button variant={side === 'buy' ? 'up' : 'down'} onClick={submit} disabled={submitting}>
-            {submitting ? 'Submitting…' : `${side.toUpperCase()} ${symbol}`}
+            {submitting ? 'Reviewing...' : `Review ${side}`}
           </Button>
         </>
       )}
@@ -747,7 +754,13 @@ function QuickTradeModal({ symbol, onClose }) {
               </Select>
             </FormField>
           </div>
-          {orderType !== 'market' && (
+          {needsStop && (
+            <FormField label="Stop trigger">
+              <Input mono type="number" step="0.01" min="0.01" value={stopPrice}
+                onChange={(event) => setStopPrice(event.target.value)} required />
+            </FormField>
+          )}
+          {needsLimit && (
             <FormField label="Limit Price">
               <Input mono type="number" step="0.01" placeholder="$" value={limitPrice}
                 onChange={(e) => setLimitPrice(e.target.value)} />

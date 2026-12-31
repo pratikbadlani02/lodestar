@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.core.config import settings
 from app.core.db import get_db
 from app.core.models import TradingMode
-from app.core.schemas import ControlState, KillSwitchRequest
+from app.core.schemas import ControlState, KillSwitchRequest, LiquidationRequest
 from app.core.security import get_current_user, require_admin
 from app.services.audit import audit
 from app.services.control import (
@@ -15,6 +15,7 @@ from app.services.control import (
     set_trading_enabled,
 )
 from app.services.execution import emergency_liquidate_all
+from app.tasks import monitor_coverage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/control", tags=["Control"])
@@ -27,6 +28,7 @@ async def get_state(user: str = Depends(get_current_user)) -> ControlState:
         strategies_enabled=await is_strategies_enabled(),
         mode=TradingMode.LIVE if settings.is_live_trading else TradingMode.PAPER,
         is_live=settings.is_live_trading,
+        monitor_coverage=monitor_coverage(),
     )
 
 
@@ -80,16 +82,15 @@ async def resume_strategies(
 
 @router.post("/liquidate")
 async def liquidate(
-    req: KillSwitchRequest,
+    req: LiquidationRequest,
     db: AsyncSession = Depends(get_db),
     user: str = Depends(require_admin),
 ) -> dict:
     """EMERGENCY: cancel all orders + close all positions."""
+    mode = TradingMode.LIVE if settings.is_live_trading else TradingMode.PAPER
+    if req.expected_mode != mode:
+        raise HTTPException(status_code=409, detail="Trading mode changed. Review the account before liquidation.")
     # Also activate kill switch
     await set_trading_enabled(False, reason=f"LIQUIDATE: {req.reason}")
     await set_strategies_enabled(False)
-    try:
-        result = await emergency_liquidate_all(db, actor=f"user:{user}", reason=req.reason)
-        return {"status": "liquidated", **result}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Liquidation failed: {e}")
+    return await emergency_liquidate_all(db, actor=f"user:{user}", reason=req.reason)
