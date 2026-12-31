@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { Plus, Sparkles, CheckCircle2, Clock, Loader, AlertCircle, ArrowLeft, Rocket, BarChart3, Grid3x3 } from 'lucide-react'
 import { Link, useParams, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
+import { startPolling } from '../lib/polling'
+import { currencySymbolOf, marketOf } from '../lib/MarketContext'
 import { toast } from '../lib/toast'
 import {
   PageShell, PageHeader, Card, SectionHeader, Button, IconButton, Modal,
@@ -10,40 +12,52 @@ import {
 import EmptyState from '../components/ui/EmptyState'
 import Term from '../components/Term'
 
+function useAdmin() {
+  const [admin, setAdmin] = useState(false)
+  useEffect(() => {
+    api.getMe().then(user => setAdmin(user.role === 'admin')).catch(() => setAdmin(false))
+  }, [])
+  return admin
+}
+
 export default function Optimizer() {
+  const admin = useAdmin()
+  const [failed, setFailed] = useState(false)
   const [runs, setRuns] = useState([])
   const [show, setShow] = useState(false)
   const [loading, setLoading] = useState(true)
 
   async function load() {
-    try { setRuns(await api.listOptimizerRuns()) }
+    try { setRuns(await api.listOptimizerRuns()); setFailed(false) }
+    catch { setFailed(true) }
     finally { setLoading(false) }
   }
-  useEffect(() => { load(); const i = setInterval(load, 5000); return () => clearInterval(i) }, [])
+  useEffect(() => startPolling(load, 15000), [])
 
   return (
     <PageShell>
       <PageHeader
         icon={Sparkles}
         title="Parameter Optimizer"
-        subtitle={<>Find best parameters by walk-forward backtesting. Beware of <Term id="overfit">overfitting</Term>.</>}
-        actions={
+        subtitle={<>New studies rank on the first 80% of sessions and test one winner on the final 20%. Reusing the holdout risks <Term id="overfit">overfitting</Term>.</>}
+        actions={admin &&
           <Button variant="primary" icon={Plus} onClick={() => setShow(true)}>
             New Optimizer Run
           </Button>
         }
       />
 
+      {failed && <Alert variant="error">History unavailable. Saved results may be stale. <Button onClick={load}>Retry</Button></Alert>}
       <Card className="overflow-hidden">
         {loading ? (
           <div className="p-5"><SkeletonRows count={5} cols={6} /></div>
         ) : runs.length === 0 ? (
-          <EmptyState
+          !failed && <EmptyState
             icon={Sparkles}
             title="No optimizer runs yet"
             body="Run a parameter sweep across many backtest combinations to discover the best-performing inputs for a strategy."
-            action={() => setShow(true)}
-            actionLabel="New Optimizer Run"
+            action={admin ? () => setShow(true) : undefined}
+            actionLabel={admin ? 'New Optimizer Run' : undefined}
           />
         ) : (
           <div className="overflow-x-auto">
@@ -53,7 +67,9 @@ export default function Optimizer() {
                   <th className="text-left">Name</th>
                   <th className="text-left">Strategy</th>
                   <th className="text-left">Symbols</th>
-                  <th className="text-right"><Term id="sharpe">Best Sharpe</Term></th>
+                  <th className="text-right">Trials</th>
+                  <th className="text-right"><Term id="sharpe">Selection Sharpe</Term></th>
+                  <th className="text-right">Holdout return</th>
                   <th className="text-left">Best Params</th>
                   <th className="text-left">Status</th>
                 </tr>
@@ -68,9 +84,11 @@ export default function Optimizer() {
                     </td>
                     <td className="font-mono text-xs text-ink-2">{r.strategy_type}</td>
                     <td className="font-mono text-xs text-ink-3">{r.symbols.join(', ')}</td>
+                    <td className="text-right tabular">{r.trials ?? 'N/A'}</td>
                     <td className="text-right font-mono tabular">
                       {r.best_sharpe !== null ? r.best_sharpe.toFixed(2) : <span className="text-ink-5">—</span>}
                     </td>
+                    <td className="text-right font-mono tabular">{r.holdout_return_pct == null ? 'N/A' : `${r.holdout_return_pct.toFixed(2)}%`}</td>
                     <td className="font-mono text-xs text-ink-4 truncate max-w-xs">
                       {r.best_params ? JSON.stringify(r.best_params) : '—'}
                     </td>
@@ -115,7 +133,19 @@ function CreateModal({ onClose, onCreated }) {
   const [gridErr, setGridErr] = useState(null)
   const [submitting, setSubmitting] = useState(false)
 
-  useEffect(() => { api.listStrategyTypes().then(setTypes) }, [])
+  const basket = symbols.split(',').map(value => value.trim().toUpperCase()).filter(Boolean)
+  function selectStrategy(type) {
+    setStrategyType(type.name)
+    const entries = Object.entries(type.default_params).filter(([, value]) => typeof value === 'number')
+    setParamGrid(JSON.stringify(Object.fromEntries(entries.map(([key, value]) => [key, [value]])), null, 2))
+  }
+  useEffect(() => {
+    api.optimizerStrategies().then(available => {
+      if (!available.length) throw new Error()
+      setTypes(available)
+      if (!available.some(type => type.name === 'sma_crossover')) selectStrategy(available[0])
+    }).catch(() => setErr('Strategy list unavailable. Reopen the form to retry.'))
+  }, [])
 
   async function submit(e) {
     e.preventDefault()
@@ -123,11 +153,21 @@ function CreateModal({ onClose, onCreated }) {
     let grid
     try { grid = JSON.parse(paramGrid) }
     catch { setGridErr('Invalid JSON'); return }
+    if (!grid || Array.isArray(grid) || !Object.keys(grid).length || Object.values(grid).some(values => !Array.isArray(values) || !values.length)) {
+      setGridErr('Each parameter needs a non-empty array.'); return
+    }
+    if (!name.trim() || !basket.length || new Set(basket).size !== basket.length || new Set(basket.map(marketOf)).size !== 1) {
+      setErr('Enter a study name and distinct symbols in one market.'); return
+    }
+    if (startDate >= endDate || Number(capital) <= 0) { setErr('Check dates and starting capital.'); return }
+    if (Object.values(grid).reduce((count, values) => count * values.length, basket.length) > 100) {
+      setGridErr('Limit trials multiplied by symbols to 100.'); return
+    }
     setSubmitting(true)
     try {
       await api.createOptimizerRun({
         name, strategy_type: strategyType,
-        symbols: symbols.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
+        symbols: basket,
         param_grid: grid,
         start_date: new Date(startDate).toISOString(),
         end_date: new Date(endDate).toISOString(),
@@ -147,18 +187,19 @@ function CreateModal({ onClose, onCreated }) {
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={submit} disabled={submitting}>
+          <Button variant="primary" type="submit" form="optimizer-study" disabled={submitting || !types.length}>
             {submitting ? 'Starting…' : 'Run Optimizer'}
           </Button>
         </>
       }
     >
-      <form onSubmit={submit} className="space-y-3">
+      <form id="optimizer-study" onSubmit={submit} className="space-y-3">
+        <p className="text-xs text-ink-3">Yahoo Finance daily prices, 100+ shared sessions. Each symbol starts with an equal share of capital. The holdout starts in cash.</p>
         <FormField label="Name">
           <Input value={name} onChange={(e) => setName(e.target.value)} />
         </FormField>
         <FormField label="Strategy Type">
-          <Select value={strategyType} onChange={(e) => setStrategyType(e.target.value)}>
+          <Select value={strategyType} onChange={event => selectStrategy(types.find(type => type.name === event.target.value))}>
             {types.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
           </Select>
         </FormField>
@@ -167,14 +208,14 @@ function CreateModal({ onClose, onCreated }) {
         </FormField>
         <div className="grid grid-cols-2 gap-3">
           <FormField label="Start Date">
-            <Input mono type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+            <Input mono required type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
           </FormField>
           <FormField label="End Date">
-            <Input mono type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+            <Input mono required type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
           </FormField>
         </div>
-        <FormField label="Initial Capital">
-          <Input mono type="number" value={capital} onChange={(e) => setCapital(e.target.value)} />
+        <FormField label={`Initial Capital (${currencySymbolOf(basket[0])})`}>
+          <Input mono required min="0.01" step="0.01" type="number" value={capital} onChange={(e) => setCapital(e.target.value)} />
         </FormField>
         <FormField label="Param Grid" hint="JSON object; arrays = values to test" error={gridErr}>
           <Textarea mono rows={7} value={paramGrid} onChange={(e) => setParamGrid(e.target.value)} />
@@ -187,6 +228,13 @@ function CreateModal({ onClose, onCreated }) {
 
 export function OptimizerDetail() {
   const { id } = useParams()
+  return <Study key={id} id={id} />
+}
+
+function Study({ id }) {
+  const admin = useAdmin()
+  const [failed, setFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
   const navigate = useNavigate()
   const [run, setRun] = useState(null)
   const [promoting, setPromoting] = useState(false)
@@ -194,16 +242,23 @@ export function OptimizerDetail() {
 
   useEffect(() => {
     let cancelled = false
-    const load = async () => {
+    let busy = false
+    const stop = startPolling(async () => {
+      if (busy) return
+      busy = true
       try {
         const r = await api.getOptimizerRun(id)
         if (!cancelled) setRun(r)
-      } catch (e) { /* network blip */ }
-    }
-    load()
-    const i = setInterval(load, 3000)
-    return () => { cancelled = true; clearInterval(i) }
-  }, [id])
+        if (!['pending', 'running'].includes(r.status)) stop()
+      } catch {
+        if (!cancelled) setFailed(true)
+        stop()
+      } finally { busy = false }
+    }, 3000)
+    return () => { cancelled = true; stop() }
+  }, [id, retry])
+  const validation = run?.results?.[0]?.validation
+  const currency = currencySymbolOf(run?.symbols?.[0])
 
   // Discover param dimensions for the optional 2D heatmap. Only renders
   // when exactly two params have multiple unique values.
@@ -231,7 +286,7 @@ export function OptimizerDetail() {
           name,
           strategy_type: run.strategy_type,
           symbols: run.symbols,
-          params: run.best_params,
+          params: { ...run.best_params, ...validation?.costs },
           start_date: run.start_date,
           end_date: run.end_date,
           initial_capital: extra?.capital || '100000',
@@ -262,15 +317,15 @@ export function OptimizerDetail() {
         subtitle={run ? `${run.strategy_type} · ${run.symbols.join(', ')}` : ''}
         badge={run ? <RunStatus status={run.status} /> : null}
         actions={
-          <div className="flex items-center gap-2">
-            {run?.best_params && (
+          <div className="flex flex-wrap items-center gap-2">
+            {admin && run?.best_params && (
               <>
                 <Button variant="ghost" icon={BarChart3} onClick={() => setShowPromote('backtest')}>
                   Backtest best
                 </Button>
-                <Button variant="primary" icon={Rocket} onClick={() => setShowPromote('strategy')}>
-                  Promote to strategy
-                </Button>
+                {validation?.total_trades > 0 && <Button variant="primary" icon={Rocket} onClick={() => setShowPromote('strategy')}>
+                  Create paused strategy
+                </Button>}
               </>
             )}
             <Link to="/optimizer">
@@ -280,12 +335,37 @@ export function OptimizerDetail() {
         }
       />
 
-      {!run ? (
+      {failed ? <Alert variant="error">Study unavailable. <Button onClick={() => { setFailed(false); setRetry(value => value + 1) }}>Retry</Button></Alert> : !run ? (
         <Card className="p-5"><SkeletonRows count={6} cols={4} /></Card>
       ) : (
         <div className="space-y-3">
-          {/* Progress while running */}
-          {run.status === 'running' && (
+          {run.status === 'failed' && <Alert variant="error">{run.error || 'Study failed.'}</Alert>}
+          {run.status === 'completed' && !validation && <Alert variant="warn">Historical search only. No separate holdout was recorded.</Alert>}
+          {validation && <Card className="overflow-hidden">
+            <SectionHeader title="Out-of-sample validation" />
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs t-dense whitespace-nowrap tabular">
+                <thead><tr><th>Window</th><th>Dates</th><th>Sessions</th><th>Return</th><th>Mean Sharpe</th><th>Trades</th><th>Costs</th></tr></thead>
+                <tbody>{[run.results[0], validation].map((result, index) => <tr key={index}>
+                  <th className="text-left">{index ? 'Holdout' : 'Training'}</th>
+                  <td>{index ? validation.start : validation.training_start} to {index ? validation.end : validation.training_end}</td>
+                  <td>{index ? validation.sessions : validation.training_sessions}</td>
+                  <td className={result.total_return_pct < 0 ? 'text-down' : result.total_return_pct > 0 ? 'text-up' : ''}>{result.total_return_pct.toFixed(2)}%</td>
+                  <td>{result.total_trades ? result.avg_sharpe.toFixed(2) : 'N/A'}</td><td>{result.total_trades}</td>
+                  <td>{currency}{result.total_costs.toFixed(2)}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+            <div className="p-4 text-xs text-ink-3 space-y-1">
+              <p>{run.results.length} training trials, one holdout. Each window starts with {currency}{Number(run.initial_capital).toLocaleString()}. Returns cover different durations. Sharpe is averaged across symbols.</p>
+              <p>Yahoo Finance daily prices. Slippage {validation.costs.slippage_bps} bps, commission {currency}{validation.costs.commission_per_trade} + {validation.costs.commission_pct}% per fill.</p>
+              <p>{validation.warmup_sessions != null
+                ? `${validation.warmup_sessions} warm-up sessions from ${validation.warmup_start} are excluded from every trial's score.`
+                : 'Training dates include indicator warm-up.'} The holdout starts without positions. Repeated searches on these dates can overfit the holdout.</p>
+              {!validation.total_trades && <Alert variant="warn">No holdout trades. The strategy was not tested in a position.</Alert>}
+            </div>
+          </Card>}
+          {['pending', 'running'].includes(run.status) && (
             <Card className="p-4">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm font-medium text-ink-2">
@@ -315,7 +395,7 @@ export function OptimizerDetail() {
                 <BestParamsTable params={run.best_params} />
               </Card>
               <StatGrid cols={2} className="lg:col-span-1">
-                <Stat label="Best Sharpe" term="sharpe" value={run.best_sharpe?.toFixed(4) ?? '—'} variant="up" big />
+                <Stat label={validation ? 'Training Sharpe' : 'Selection Sharpe'} term="sharpe" value={run.best_sharpe?.toFixed(4) ?? '—'} big />
                 <Stat label="Combinations" value={run.results?.length ?? 0} big />
               </StatGrid>
             </div>
@@ -324,16 +404,16 @@ export function OptimizerDetail() {
           {/* 2D heatmap (only when exactly 2 dimensions vary) */}
           {heatmapInfo && (
             <Card>
-              <SectionHeader icon={Grid3x3} title={`Sharpe heatmap · ${heatmapInfo.y.key} × ${heatmapInfo.x.key}`} />
+              <SectionHeader icon={Grid3x3} title={`${validation ? 'Training' : 'Selection'} Sharpe · ${heatmapInfo.y.key} × ${heatmapInfo.x.key}`} />
               <div className="p-4">
                 <ParamHeatmap results={run.results} x={heatmapInfo.x} y={heatmapInfo.y} />
               </div>
             </Card>
           )}
 
-          {run.results.length > 0 && (
+          {run.results?.length > 0 && (
             <Card className="overflow-hidden">
-              <SectionHeader title={`Results (${run.results.length} combinations)`} />
+              <SectionHeader title={`${validation ? 'Training' : 'Historical'} results (${run.results.length} trials)`} />
               <div className="overflow-x-auto">
                 <table className="w-full text-xs t-dense">
                   <thead>
@@ -346,7 +426,7 @@ export function OptimizerDetail() {
                     </tr>
                   </thead>
                   <tbody>
-                    {run.results.slice(0, 50).map((r, i) => (
+                    {run.results.map((r, i) => (
                       <tr key={i} className={i === 0 ? 'bg-up/[0.06]' : 'group'}>
                         <td className="font-mono text-ink-2 break-all max-w-md">{JSON.stringify(r.params)}</td>
                         <td className={`text-right font-mono tabular ${r.total_return_pct >= 0 ? 'text-up' : 'text-down'}`}>
@@ -355,7 +435,7 @@ export function OptimizerDetail() {
                         <td className="text-right font-mono tabular text-ink-1">{r.avg_sharpe.toFixed(2)}</td>
                         <td className="text-right font-mono tabular text-ink-3">{r.total_trades}</td>
                         <td className="text-right opacity-0 group-hover:opacity-100 transition">
-                          <IconButton
+                          {admin && <IconButton
                             icon={BarChart3}
                             label="Backtest these params"
                             size="sm"
@@ -365,15 +445,15 @@ export function OptimizerDetail() {
                                   name: `${run.name} — ${JSON.stringify(r.params)}`,
                                   strategy_type: run.strategy_type,
                                   symbols: run.symbols,
-                                  params: r.params,
+                                  params: { ...r.params, ...validation?.costs },
                                   start_date: run.start_date,
                                   end_date: run.end_date,
-                                  initial_capital: '100000',
+                                  initial_capital: run.initial_capital,
                                 })
                                 toast.success('Backtest queued with these params')
                               } catch (e) { toast.apiError(e, 'Failed') }
                             }}
-                          />
+                          />}
                         </td>
                       </tr>
                     ))}
@@ -405,23 +485,23 @@ function PromoteModal({ kind, run, busy, onClose, onSubmit }) {
     : `${run.name} — best`
   const [name, setName] = useState(defaultName)
   const [size, setSize] = useState('5.00')
-  const [capital, setCapital] = useState('100000')
-
+  const [capital, setCapital] = useState(String(run.initial_capital))
+  const [reviewed, setReviewed] = useState(false)
   const isStrategy = kind === 'strategy'
   return (
     <Modal
       icon={isStrategy ? Rocket : BarChart3}
-      title={isStrategy ? 'Promote best to live strategy' : 'Backtest best parameters'}
+      title={isStrategy ? 'Create paused strategy' : 'Backtest best parameters'}
       subtitle={isStrategy
-        ? 'A new paused strategy will be created with the optimal parameters.'
-        : 'Run a fresh backtest using the optimizer\'s best parameters.'}
+        ? 'This creates a paused copy. It does not start trading.'
+        : 'This repeats the study period, not an independent validation. Data sources and portfolio sizing may differ.'}
       onClose={onClose}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button
             variant={isStrategy ? 'up' : 'primary'}
-            disabled={busy || !name.trim()}
+            disabled={busy || !name.trim() || (isStrategy && !reviewed)}
             onClick={() => onSubmit(kind, name.trim(), { size, capital })}
           >
             {busy ? 'Submitting…' : isStrategy ? 'Create Strategy (paused)' : 'Run Backtest'}
@@ -433,6 +513,11 @@ function PromoteModal({ kind, run, busy, onClose, onSubmit }) {
         <FormField label="Name">
           <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
         </FormField>
+        {isStrategy && (
+          <label className="flex gap-2 text-sm"><input type="checkbox" checked={reviewed} onChange={event => setReviewed(event.target.checked)} />
+            I reviewed costs and holdout trades, checked that these symbols were known at the training start, and checked for future information in the signals.
+          </label>
+        )}
         {isStrategy && (
           <FormField label="Position Size" hint="Percent of total equity per position">
             <Input mono type="number" step="0.1" min="0.1" max="100" value={size} onChange={(e) => setSize(e.target.value)} />

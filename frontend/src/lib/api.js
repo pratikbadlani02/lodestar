@@ -39,7 +39,8 @@ async function request(method, path, body) {
   }
   if (!res.ok) {
     let detail; try { detail = await res.json() } catch { detail = await res.text() }
-    const err = new Error(typeof detail === 'string' ? detail : (detail?.detail?.reason || detail?.detail || `HTTP ${res.status}`))
+    const validation = Array.isArray(detail?.detail) && detail.detail.map(issue => issue.msg).filter(Boolean).join(' ')
+    const err = new Error(typeof detail === 'string' ? detail : (validation || detail?.detail?.reason || detail?.detail || `HTTP ${res.status}`))
     err.status = res.status; err.detail = detail; throw err
   }
   if (res.status === 204) return null
@@ -88,6 +89,7 @@ export const api = {
   listBacktests: () => request('GET', '/backtests'),
   createBacktest: (d) => request('POST', '/backtests', d),
   getBacktest: (id) => request('GET', `/backtests/${id}`),
+  getBacktestBenchmark: (id) => request('GET', `/backtests/${id}/benchmark`),
   getBacktestTrades: (id) => request('GET', `/backtests/${id}/trades`),
   deleteBacktest: (id) => request('DELETE', `/backtests/${id}`),
 
@@ -108,6 +110,8 @@ export const api = {
   ackAlert: (id) => request('POST', `/alerts/${id}/ack`),
 
   listOptimizerRuns: () => request('GET', '/optimizer'),
+  simulatePortfolio: data => request('POST', '/analytics/portfolio-simulation', data),
+  optimizerStrategies: () => request('GET', '/optimizer/available'),
   createOptimizerRun: (d) => request('POST', '/optimizer', d),
   getOptimizerRun: (id) => request('GET', `/optimizer/${id}`),
 

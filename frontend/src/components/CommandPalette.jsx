@@ -13,7 +13,7 @@ import { useSymbol } from '../lib/SymbolContext'
 import { useTheme } from '../lib/ThemeContext'
 import { useMarket, marketOf } from '../lib/MarketContext'
 import { api } from '../lib/api'
-import { searchSymbols, nameFor } from '../lib/symbolDirectory'
+import { searchSymbols, nameFor, exchangeLabel } from '../lib/symbolDirectory'
 
 const ROUTES = [
   { label: 'Workspace',       path: '/',              icon: LayoutGrid, kw: 'home dashboard' },
@@ -251,7 +251,8 @@ export default function CommandPalette() {
                     )}
                     {Icon && it.kind !== 'symbol' && <Icon size={14} className={sel ? 'text-accent' : 'text-ink-4'} />}
                     <span className={it.kind === 'symbol' ? 'font-mono font-semibold' : ''}>{it.label}</span>
-                    {it.hint && <span className="text-2xs text-ink-4 ml-1">{it.hint}</span>}
+                    {it.kind === 'symbol' && <span className="text-2xs text-ink-4">{exchangeLabel(it.value)}</span>}
+                    {it.hint && <span className="text-2xs text-ink-4 ml-1 truncate">{it.hint}</span>}
                     {sel && <ArrowRight size={12} className="ml-auto text-accent" />}
                   </button>
                 )

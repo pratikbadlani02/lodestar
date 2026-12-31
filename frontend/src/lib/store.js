@@ -43,16 +43,24 @@ export const useStore = create((set, get) => ({
   // ── Account & positions ──────────────────────────────────
   account: null,
   positions: [],
+  positionsMarket: null,
+  positionsFailed: false,
   loadAccount: () => {
     const mkt = currentMarket()
     return coalesce(`account:${mkt}`, async () => {
-      try { set({ account: await api.getAccount(mkt) }) } catch {}
+      try {
+        const account = await api.getAccount(mkt)
+        if (mkt === currentMarket()) set({ account: account?.market === mkt ? account : null })
+      } catch { if (mkt === currentMarket()) set({ account: null }) }
     })
   },
   loadPositions: () => {
     const mkt = currentMarket()
     return coalesce(`positions:${mkt}`, async () => {
-      try { set({ positions: await api.getPositions(mkt) }) } catch {}
+      try {
+        const positions = await api.getPositions(mkt)
+        if (mkt === currentMarket()) set({ positions, positionsMarket: mkt, positionsFailed: false })
+      } catch { if (mkt === currentMarket()) set({ positionsFailed: true }) }
     })
   },
 
@@ -176,6 +184,7 @@ export function initStoreWS() {
 
   // Re-pull the account + positions when the user switches market.
   window.addEventListener('market:change', () => {
+    useStore.setState({ positions: [], positionsMarket: null, positionsFailed: false, account: null })
     const st = useStore.getState()
     st.loadAccount()
     st.loadPositions()

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Lodestar is an autonomous quantitative trading platform. A FastAPI backend executes
+Lodestar is a personal investment research lab. Keep it in simulation or paper mode. A FastAPI backend executes
 trading strategies against the Alpaca brokerage (paper by default, live behind a
 two-flag gate), persists everything to PostgreSQL, and serves a React SPA dashboard.
 Periodic work (strategy ticks, position monitoring, order sync) runs on an in-process
@@ -144,7 +144,7 @@ data) before trusting a backtest — in-sample optimisation on one stock is most
   `values_callable=lambda x: [e.value for e in x]` so asyncpg sends enum **values**
   (`"pending"`) not names (`"PENDING"`) — keep this on any new `Enum` column or inserts
   break. Enums also use `create_type=False` (migrations own the PG type).
-- **Migrations**: `alembic/versions/` (`0001` … `0013`). Schema changes go through
+- **Migrations**: `alembic/versions/` (`0001` … `0014`). Schema changes go through
   Alembic, never `create_all`. `alembic/env.py` reads `DATABASE_URL` from env.
 - **DB access**: async SQLAlchemy 2.0. Use `AsyncSessionLocal()` from `app/core/db.py`.
   Two URLs in config: `database_url` (asyncpg, app) and `database_url_sync` (psycopg2,
@@ -160,7 +160,9 @@ data) before trusting a backtest — in-sample optimisation on one stock is most
 - **Kill switch** — Redis-backed (survives restarts), checked first in the risk gate.
   Toggle via the `/api/control` endpoints. `emergency_liquidate_all` (execution.py)
   cancels all orders and closes all positions.
-- **Strategies are created PAUSED**; a global `strategies_enabled` flag gates all ticks.
+- **Strategies are created PAUSED**. Activation is a separate status-only update with `paper_reviewed: true`.
+  The signal job skips live configurations, disabled strategies and ineligible input bars. These guards
+  do not replace the global trading kill switch or the separate position monitor.
 - **Roles** — `admin` can do everything; `viewer` is read-only. Every state-changing trading
   route (orders, strategies, backtests, optimizer, `/api/control/*`) uses `require_admin`;
   watchlists and price alerts stay open to any logged-in user. `POST /api/market/fetch/*`

@@ -46,6 +46,7 @@ class StrategyCreate(BaseModel):
 
 
 class StrategyUpdate(BaseModel):
+    paper_reviewed: bool = Field(default=False, strict=True)
     name: Optional[str] = Field(default=None, min_length=1, max_length=100)
     status: Optional[StrategyStatus] = None
     symbols: Optional[list[str]] = None
@@ -301,11 +302,20 @@ class WatchlistRead(BaseModel):
 
 # ── Price Alerts ─────────────────────────────────────────────────────────────
 class PriceAlertCreate(BaseModel):
-    symbol: str
+    symbol: str = Field(min_length=1, max_length=20, pattern=r'^\S+$')
     alert_type: str = Field(default="price", pattern="^(price|volume|pct_change)$")
     condition: str = Field(..., pattern="^(above|below)$")
-    threshold: Decimal = Field(..., gt=0)
+    threshold: Decimal = Field(..., max_digits=20, decimal_places=8)
     message: Optional[str] = None
+
+    @model_validator(mode='after')
+    def check_threshold(self):
+        if self.alert_type == 'pct_change':
+            if self.threshold <= -100:
+                raise ValueError('Change from open must exceed -100%.')
+        elif self.threshold <= 0:
+            raise ValueError('Price and volume thresholds must be positive.')
+        return self
 
 
 class PriceAlertRead(BaseModel):
@@ -320,6 +330,7 @@ class PriceAlertRead(BaseModel):
     message: Optional[str]
     triggered: bool
     triggered_at: Optional[datetime]
+    last_evaluated_at: Optional[datetime] = None
     created_at: datetime
 
 

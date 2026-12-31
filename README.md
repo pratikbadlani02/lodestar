@@ -1,8 +1,12 @@
 # Lodestar
 
-Autonomous quantitative trading platform. Runs as a single containerized service and
-deploys to the cloud (Render blueprint included). Paper trading by default — live trading
-requires explicit, deliberate confirmation.
+Lodestar is a personal investment research lab. Follow companies in a watchlist,
+compare them with industry peers, and test an investment idea against historical
+prices. Compare returns, trading costs and drawdowns before deciding whether an
+idea is worth practicing with paper money.
+
+Research and simulation are the focus. Paper trading is the default. Live trading
+is a separate capability that requires explicit configuration and confirmation.
 
 ## ⚠️ Important Disclaimers
 
@@ -101,8 +105,10 @@ client reference in Orders and at the broker. Never submit a replacement on the 
 
 ### Strategy safeguards
 
-- All strategies are **created paused**.
-- Apply migration `0013` before starting the updated API. Only priced, fully filled strategy entries can establish new managed holdings.
+- All strategies are **created paused**. Only one single-market signal strategy can be activated at a time.
+  Activation requires an admin's paper review. The signal job skips live configurations. This does not
+  disable other execution routes: keep paper mode configured and controls halted for research.
+- Apply migrations through `0014` before starting the updated API. Only priced, fully filled strategy entries can establish new managed holdings.
   Manual fills invalidate ownership. Legacy and partially filled entries require manual review.
 - US exits are polled, not broker-held. Check the actual coverage count on Strategies.
   A healthy job can check zero positions. Unlinked holdings have no automated exit protection.
@@ -146,6 +152,33 @@ server defaults; enter zero for an explicit zero charge. Options simulations exc
 **Profitable runs** is the share of completed runs with a recorded return above zero, among recent
 runs with recorded returns. It is not the win rate of individual trades. A run with no trades has no
 trade win rate. History averages are per run, not portfolio returns or annualized performance.
+
+**Compare with market** on a completed backtest compares US simulations with SPY (an S&P 500 ETF)
+and Indian simulations with the Nifty 50 index. It requests Yahoo Finance daily closing prices on
+demand, without a brokerage account. The chart starts both series at zero on the first shared
+exchange date and ends on the last shared date. The difference is strategy return minus benchmark
+return in percentage points. Check the matched session count: this window may omit early or late
+results, including the change from initial capital to the first close. Benchmark returns exclude
+reinvested dividends and trading costs. They are not total returns or risk-adjusted alpha.
+
+**Strategy Lab → Optimizer** ranks parameter trials using the first 80% of common daily sessions.
+Only the winning parameters are tested on the last 20%, starting in cash with prior bars available
+for indicators. Training and holdout returns cover different durations. Repeating the search after
+seeing the holdout can overfit it. Older runs have no recorded holdout. This is a single split, not
+rolling walk-forward validation or a check for survivorship bias.
+
+**Strategy Lab → Portfolio Simulator** tests one to ten US or Indian holdings in one currency.
+Weights below 100% leave cash. The simulation buys fractional shares at the first common close and
+sells at the last, with a cost in basis points on each side. It shows net contributions, drawdown
+and a price benchmark. No interest, dividends, taxes or rebalancing are modeled. Changing the draft
+clears the result. Both tools use Yahoo Finance historical prices on request and submit no orders.
+
+**Reading the results.** New simulations record the peak and trough of the worst drawdown before
+chart sampling. Missing prices and unreconciled strategy profits are unknown, not zero. US account
+risk uses current weights and needs 29 shared daily returns. It is not an account performance report.
+Alert checks run only while the service is awake. Last evaluated is the last successful comparison,
+not the price timestamp. Percentage thresholds measure change from the daily open, including declines.
+See the [recommendation register](docs/webull-architecture.md#recommendation-status) for evidence and limits.
 
 ## Going Live (read carefully)
 

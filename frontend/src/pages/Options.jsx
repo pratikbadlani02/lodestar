@@ -45,6 +45,7 @@ export default function Options({ embedded = false }) {
   const [symbol] = useSymbolPage(routeSym)
   const [expirations, setExpirations] = useState([])
   const [expiry, setExpiry] = useState('')
+  const [refresh, setRefresh] = useState(0)
   const [chain, setChain] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -71,6 +72,7 @@ export default function Options({ embedded = false }) {
     let cancelled = false
     async function load() {
       if (!symbol || !expiry) return
+      setChain(null)
       setLoading(true); setError('')
       try {
         const r = await api.getOptionChain(symbol, expiry)
@@ -83,7 +85,7 @@ export default function Options({ embedded = false }) {
     }
     load()
     return () => { cancelled = true }
-  }, [symbol, expiry])
+  }, [symbol, expiry, refresh])
 
   const rows = useMemo(() => {
     if (!chain) return []
@@ -154,6 +156,7 @@ export default function Options({ embedded = false }) {
   return (
     <div className={embedded ? 'space-y-3 md:space-y-4' : 'p-3 sm:p-4 md:p-6 space-y-3 md:space-y-4 max-w-[1400px] mx-auto'}>
       {!embedded && <SymbolHeader activePage="options" />}
+      <p className="text-xs text-ink-3">Research only · Indicative option chain · No options execution</p>
 
       {/* Expiry picker + key chip stats */}
       <div className="flex flex-wrap items-center gap-3">
@@ -188,9 +191,9 @@ export default function Options({ embedded = false }) {
         </div>
 
         <button
-          onClick={() => setExpiry((e) => e)}
+          onClick={() => setRefresh(value => value + 1)} disabled={loading || !expiry}
           className="ml-auto w-8 h-8 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] flex items-center justify-center text-ink-3 hover:text-ink-1 transition"
-          title="Force refresh"
+          title="Reload option chain" aria-label="Reload option chain"
         >
           <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
         </button>

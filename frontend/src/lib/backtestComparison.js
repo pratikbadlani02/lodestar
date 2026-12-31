@@ -59,12 +59,15 @@ export function costAssumptions(summary, currency) {
   return `${slippage} bps slippage, ${charges.length ? charges.join(' + ') + ' per fill' : 'no commission'}`
 }
 
-export function equityHistory(run) {
+export function equityHistory(run, timeZone) {
+  const session = timeZone && new Intl.DateTimeFormat('sv-SE', { timeZone })
   const balances = new Map()
   for (const point of run.equity_curve ?? []) {
     const time = timestamp(point?.t)
     const equity = numberOrNull(point?.equity)
-    if (Number.isFinite(time) && equity !== null) balances.set(time, equity)
+    if (!Number.isFinite(time) || equity === null) continue
+    const day = session && /(?:Z|[+-]\d\d:\d\d)$/i.test(point.t) ? Date.parse(session.format(time)) : time
+    balances.set(day, equity)
   }
   const points = Array.from(balances, ([time, equity]) => ({ time, equity }))
     .sort((left, right) => left.time - right.time)

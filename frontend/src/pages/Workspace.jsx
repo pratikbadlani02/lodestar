@@ -114,7 +114,7 @@ function WatchlistColumn() {
               onChange={(e) => setActiveListId(Number(e.target.value))}
               className="bg-surf-2 border border-surf-3 rounded text-2xs px-1 py-0.5"
             >
-              {lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+              {lists.map((l) => <option key={l.id} value={l.id}>{l.name} · {l.virtual ? 'Browser' : 'Account'}</option>)}
             </select>
           ) : null
         }
@@ -567,7 +567,7 @@ function CenterColumn() {
                 className="block p-3 rounded-lg hover:bg-white/[0.04] border border-transparent hover:border-white/[0.06] transition group">
                 <div className="text-xs text-ink-1 leading-snug group-hover:text-accent transition-colors">{a.headline}</div>
                 <div className="text-2xs text-ink-4 mt-1">
-                  {a.source} · {a.published_at ? new Date(a.published_at).toLocaleString() : ''}
+                  {a.source || 'Publisher unknown'} · {a.published_at ? new Date(typeof a.published_at === 'number' ? a.published_at * 1000 : a.published_at).toLocaleString() : 'Time unknown'}
                 </div>
               </a>
             ))}

@@ -420,6 +420,7 @@ async def run_scan(universe_key: str, symbols: list[str] | None) -> None:
             "universe": universe_key,
             "label": label,
             "universe_size": universe_size,
+            "shortlisted": len(symbols),
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "count": len(picks),
             "picks": picks,

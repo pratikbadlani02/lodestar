@@ -27,7 +27,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from app.services.backtest_metrics import settle_curve
+from app.services.backtest_metrics import settle_curve, trade_return_pct
 
 from app.core.logging import get_logger
 from app.core.models import OrderSide
@@ -116,7 +116,7 @@ class SignalPortfolioEngine:
                 "exit_price": Decimal(str(round(exit_price, 4))),
                 "qty": Decimal(str(round(qty, 8))),
                 "pnl": Decimal(str(round(pnl, 2))),
-                "pnl_pct": Decimal(str(round((exit_price / entry_px[s] - 1.0) * 100, 4))) if entry_px[s] else Decimal("0"),
+                "pnl_pct": trade_return_pct(pnl, entry_px[s] * qty),
                 "reason": reason,
             })
 

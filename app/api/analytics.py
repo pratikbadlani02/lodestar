@@ -1,20 +1,27 @@
 """Analytics, alerts, optimizer, equity history routes."""
+import math
+import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
 from app.core.logging import get_logger
+from app.core.markets import detect_market, meta
 from app.core.models import AccountSnapshot, Alert, OptimizerRun, StrategyPerformance
+from app.core.schemas import BacktestCreate
 from app.core.security import get_current_user, require_admin
 from app.services.audit import audit
+from app.services import market_data
+from app.services.backtest_metrics import simulate_portfolio
 from app.services.risk_analytics import compute_portfolio_risk
+from app.strategies.registry import STRATEGY_REGISTRY, list_strategies
 
 logger = get_logger(__name__)
 
@@ -70,7 +77,7 @@ async def strategy_pnl(
     db: AsyncSession = Depends(get_db),
     user: str = Depends(get_current_user),
 ) -> list[dict]:
-    """Per-strategy daily P&L history."""
+    """Filled order counts only; no reconciled lot ledger is available."""
     since = (datetime.now(timezone.utc) - timedelta(days=days)).date()
     result = await db.execute(
         select(StrategyPerformance)
@@ -82,11 +89,12 @@ async def strategy_pnl(
         {
             "strategy_id": str(r.strategy_id),
             "date": r.date.isoformat(),
-            "realized_pl": float(r.realized_pl),
-            "unrealized_pl": float(r.unrealized_pl),
+            "reconciled": False,
+            "realized_pl": None,
+            "unrealized_pl": None,
             "trades_count": r.trades_count,
-            "win_count": r.win_count,
-            "loss_count": r.loss_count,
+            "win_count": None,
+            "loss_count": None,
         }
         for r in rows
     ]
@@ -138,14 +146,91 @@ async def acknowledge_alert(
 
 
 # ── Optimizer ────────────────────────────────────────────────────────────────
-class OptimizerCreate(BaseModel):
-    name: str
-    strategy_type: str
-    symbols: list[str]
-    param_grid: dict
+class ResearchWindow(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    symbols: list[str] = Field(min_length=1, max_length=10)
     start_date: datetime
     end_date: datetime
-    initial_capital: Decimal = Field(default=Decimal("100000"))
+    initial_capital: Decimal = Field(default=Decimal('100000'), gt=0, max_digits=20, decimal_places=2)
+
+    @model_validator(mode='after')
+    def check_window(self):
+        self.symbols = BacktestCreate.single_currency_basket(self.symbols)
+        if not all(re.fullmatch(r'[A-Z0-9][A-Z0-9&-]{0,20}(?:\.NS|\.BO)?', symbol) for symbol in self.symbols):
+            raise ValueError('Enter valid equity tickers.')
+        if len(set(self.symbols)) != len(self.symbols):
+            raise ValueError('Remove duplicate symbols.')
+        self.start_date = datetime.combine(self.start_date.date(), datetime.min.time(), timezone.utc)
+        self.end_date = datetime.combine(self.end_date.date(), datetime.min.time(), timezone.utc)
+        if not 0 < (self.end_date - self.start_date).days <= 3660 or self.end_date > datetime.now(timezone.utc):
+            raise ValueError('Choose a historical range of up to ten years, with start before end.')
+        return self
+
+
+class PortfolioCreate(ResearchWindow):
+    weights: list[Decimal] = Field(min_length=1, max_length=10)
+    cost_bps: Decimal = Field(default=Decimal('2'), ge=0, le=500, decimal_places=2)
+
+    @model_validator(mode='after')
+    def check_weights(self):
+        if len(self.weights) != len(self.symbols) or any(not 0 < weight <= 100 for weight in self.weights):
+            raise ValueError('Each symbol needs one positive weight in percent.')
+        if sum(self.weights) > 100:
+            raise ValueError('Total allocation cannot exceed 100%.')
+        return self
+
+
+@router.post('/portfolio-simulation')
+def portfolio_simulation(payload: PortfolioCreate, user: str = Depends(get_current_user)) -> dict:
+    market = meta(detect_market(payload.symbols[0]))
+    benchmark = market['benchmark']
+    prices = {}
+    for symbol in dict.fromkeys([*payload.symbols, benchmark]):
+        try:
+            prices[symbol] = market_data.benchmark_closes(
+                symbol, payload.start_date.date().isoformat(), payload.end_date.date().isoformat(),
+            )
+        except Exception as exc:
+            raise HTTPException(503, f'{symbol}: daily prices unavailable. Try again later.') from exc
+        if not prices[symbol]:
+            raise HTTPException(422, f'{symbol}: no daily prices for this period.')
+    try:
+        return simulate_portfolio(dict(zip(payload.symbols, map(float, payload.weights))), prices,
+                                  benchmark, float(payload.initial_capital), float(payload.cost_bps))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+class OptimizerCreate(ResearchWindow):
+    name: str = Field(min_length=1, max_length=200)
+    strategy_type: str
+    param_grid: dict[str, list[int | float | bool]] = Field(min_length=1)
+
+    @model_validator(mode='after')
+    def check_grid(self):
+        strategy = STRATEGY_REGISTRY.get(self.strategy_type)
+        if not strategy:
+            raise ValueError('Choose a supported signal strategy.')
+        trials = math.prod(len(values) for values in self.param_grid.values())
+        if trials * len(self.symbols) > 100:
+            raise ValueError('Limit the grid to 100 combinations multiplied by the symbol count.')
+        for key, values in self.param_grid.items():
+            default = strategy.default_params.get(key)
+            if default is None or not values or len(set(values)) != len(values):
+                raise ValueError(f'{key}: use a supported parameter with distinct values.')
+            for value in values:
+                if isinstance(default, bool) and isinstance(value, bool):
+                    continue
+                if (isinstance(default, bool) or isinstance(value, bool) or not math.isfinite(value)
+                        or (isinstance(default, int) and not isinstance(value, int))
+                        or (default > 0 and value <= 0) or abs(value) > 1e10):
+                    raise ValueError(f'{key}: invalid parameter value.')
+        if self.strategy_type == 'sma_crossover':
+            short = self.param_grid.get('short_window', [strategy.default_params['short_window']])
+            long = self.param_grid.get('long_window', [strategy.default_params['long_window']])
+            if max(short) >= min(long):
+                raise ValueError('Every short window must be smaller than every long window.')
+        return self
 
 
 optimizer_router = APIRouter(prefix="/optimizer", tags=["Optimizer"])
@@ -198,12 +283,19 @@ async def list_optimizer_runs(
             "symbols": r.symbols,
             "status": r.status,
             "best_params": r.best_params,
-            "best_sharpe": float(r.best_sharpe) if r.best_sharpe else None,
+            "best_sharpe": float(r.best_sharpe) if r.best_sharpe is not None else None,
+            "trials": len(r.results or []),
+            "holdout_return_pct": ((r.results or [{}])[0].get('validation') or {}).get('total_return_pct'),
             "created_at": r.created_at.isoformat(),
             "completed_at": r.completed_at.isoformat() if r.completed_at else None,
         }
         for r in result.scalars().all()
     ]
+
+
+@optimizer_router.get('/available')
+async def optimizer_strategies(user: str = Depends(get_current_user)) -> list[dict]:
+    return list_strategies()
 
 
 @optimizer_router.get("/{run_id}")
@@ -228,7 +320,7 @@ async def get_optimizer_run(
         "status": r.status,
         "results": r.results,
         "best_params": r.best_params,
-        "best_sharpe": float(r.best_sharpe) if r.best_sharpe else None,
+        "best_sharpe": float(r.best_sharpe) if r.best_sharpe is not None else None,
         "error": r.error,
         "created_at": r.created_at.isoformat(),
         "completed_at": r.completed_at.isoformat() if r.completed_at else None,
@@ -260,12 +352,15 @@ async def export_orders_csv(
     w.writerow([
         "id", "submitted_at", "symbol", "side", "qty", "filled_qty",
         "avg_fill_price", "status", "mode", "reason",
+        "client_order_id", "broker_order_id", "filled_at", "market", "currency",
     ])
     for o in orders:
         w.writerow([
             o.id, o.submitted_at.isoformat(), o.symbol, o.side.value, o.qty,
             o.filled_qty, o.avg_fill_price or "", o.status.value, o.mode.value,
             (o.reason or "").replace("\n", " "),
+            o.client_order_id, o.broker_order_id or '', o.filled_at.isoformat() if o.filled_at else '',
+            detect_market(o.symbol).value, meta(detect_market(o.symbol))['currency'],
         ])
 
     return Response(

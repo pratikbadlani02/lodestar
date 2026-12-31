@@ -86,18 +86,22 @@ class SimBroker:
         for sym, p in raw.items():
             qty = Decimal(p.get("qty", "0"))
             avg = Decimal(p.get("avg_price", "0"))
-            last = await get_last_price(sym) or avg
-            mv = qty * last
+            last = await get_last_price(sym)
+            if last is not None and (not last.is_finite() or last <= 0):
+                last = None
+            mv = qty * last if last is not None else None
             cost = qty * avg
-            upl = mv - cost
+            upl = mv - cost if mv is not None else None
             out.append({
                 "symbol": sym,
                 "qty": str(qty),
+                "qty_available": str(qty),
+                "cost_basis": str(cost),
                 "avg_entry_price": str(avg),
-                "current_price": str(last),
-                "market_value": str(mv),
-                "unrealized_pl": str(upl),
-                "unrealized_plpc": str((upl / cost) if cost else Decimal("0")),
+                "current_price": str(last) if last is not None else None,
+                "market_value": str(mv) if mv is not None else None,
+                "unrealized_pl": str(upl) if upl is not None else None,
+                "unrealized_plpc": str(upl / cost) if upl is not None and cost > 0 else None,
                 "side": "long",
             })
         return out
@@ -105,6 +109,8 @@ class SimBroker:
     async def get_account(self) -> dict[str, Any]:
         cash = await self._get_cash()
         positions = await self.get_positions()
+        if any(position['market_value'] is None for position in positions):
+            raise AlpacaError('Simulated equity unavailable: missing holding price')
         holdings = sum((Decimal(p["market_value"]) for p in positions), Decimal("0"))
         equity = cash + holdings
         r = await get_redis()

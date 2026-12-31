@@ -11,7 +11,7 @@ same table — Indian symbols are stored under their suffixed ticker
 (``RELIANCE.NS``), which naturally namespaces them away from US tickers.
 """
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pandas as pd
@@ -32,6 +32,24 @@ _YF_INTERVAL = {
     "15Min": "15m", "15m": "15m", "1Hour": "1h", "1h": "1h",
     "1Day": "1d", "1d": "1d",
 }
+
+
+def research_history(symbol: str, start: str, end: str) -> pd.DataFrame:
+    """Load raw daily history for an inclusive exchange-date range without a broker."""
+    import yfinance as yf
+
+    exclusive_end = date.fromisoformat(end) + timedelta(days=1)
+    return yf.Ticker(symbol).history(
+        start=start, end=exclusive_end.isoformat(), interval="1d", auto_adjust=False,
+        actions=False, timeout=10, raise_errors=True,
+    )
+
+
+def benchmark_closes(symbol: str, start: str, end: str) -> dict[str, float]:
+    frame = research_history(symbol, start, end)
+    if frame.empty:
+        return {}
+    return {stamp.date().isoformat(): float(close) for stamp, close in frame["Close"].dropna().items()}
 
 
 def _fetch_yf_bars_sync(

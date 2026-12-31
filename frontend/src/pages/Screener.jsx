@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Filter, Search, RefreshCw, Star, ChevronRight, Save, Trash2, Activity, BarChart3,
@@ -131,6 +131,9 @@ export default function Screener() {
   const [count, setCount]     = useState(0)
   const [loading, setLoading] = useState(false)
   const [hasRun, setHasRun]   = useState(false)
+  const [coverage, setCoverage] = useState(null)
+  const [failed, setFailed] = useState(false)
+  const sequence = useRef(0)
   const [sortField, setSortField] = useState('change_pct')
   const [sortDir, setSortDir]     = useState('desc')
 
@@ -164,6 +167,8 @@ export default function Screener() {
   }
 
   async function runScreener() {
+    const request = ++sequence.current
+    setFailed(false); setCoverage(null); setResults([]); setCount(0)
     setLoading(true)
     try {
       const params = {}
@@ -173,15 +178,19 @@ export default function Screener() {
       if (filters.minChangePct !== '') params.min_change_pct = parseFloat(filters.minChangePct)
       if (filters.maxChangePct !== '') params.max_change_pct = parseFloat(filters.maxChangePct)
 
-      const data = await api.screenStocks(params)
+      const data = await api.screenStocks(params, market)
+      if (sequence.current !== request) return
+      setCoverage(data)
       setResults(data.results || [])
       setCount(data.count || 0)
       setHasRun(true)
     } catch (e) {
+      if (sequence.current !== request) return
+      setFailed(true)
       toast.apiError(e, 'Screener failed')
       setResults([]); setCount(0)
     } finally {
-      setLoading(false)
+      if (sequence.current === request) setLoading(false)
     }
   }
 
@@ -239,13 +248,13 @@ export default function Screener() {
     const wl = watchlists[0]
     const existing = wl.symbols || []
     if (existing.includes(symbol)) {
-      toast.info(`${symbol} already in "${wl.name}"`)
+      toast.info(`${symbol} already in "${wl.name}" (${wl.virtual ? 'this browser' : 'account'})`)
       return
     }
     try {
       const updated = await api.updateWatchlist(wl.id, { name: wl.name, symbols: [...existing, symbol] })
       setWatchlists((ws) => ws.map((w) => w.id === wl.id ? updated : w))
-      toast.success(`Added ${symbol} to "${wl.name}"`)
+      toast.success(`Added ${symbol} to "${wl.name}" (${wl.virtual ? 'this browser' : 'account'})`)
     } catch (e) {
       toast.apiError(e, `Failed to add ${symbol}`)
     }
@@ -256,7 +265,7 @@ export default function Screener() {
       <PageHeader
         icon={Filter}
         title="Stock Screener"
-        subtitle={hasRun ? `${filtered.length} of ${count} match${count !== 1 ? 'es' : ''}` : 'Configure filters and run'}
+        subtitle={coverage ? `${coverage.universe} · ${coverage.universe_size} symbols · ${coverage.missing} missing or invalid · ${count} matches · ${filtered.length} shown` : loading ? 'Scanning...' : 'Coverage unavailable'}
         actions={
           <div className="flex items-center gap-2">
             <IconButton
@@ -410,7 +419,9 @@ export default function Screener() {
 
           {/* Results table */}
           <Card className="overflow-hidden">
-            {!hasRun && !loading ? (
+            {failed ? <EmptyState icon={Filter} title="Screener unavailable" action={runScreener} actionLabel="Retry" /> : coverage && coverage.missing === coverage.universe_size ? (
+              <EmptyState icon={Filter} title="No usable prices" body="Coverage is empty for this market." action={runScreener} actionLabel="Retry" />
+            ) : !hasRun && !loading ? (
               <EmptyState icon={Filter} title="Run the screener" body="Configure filters or pick a quick preset, then click Run." action={runScreener} actionLabel="Run now" />
             ) : loading ? (
               <div className="p-16 flex items-center justify-center text-ink-4 gap-3">
@@ -466,11 +477,11 @@ export default function Screener() {
                         <td className="text-right font-mono tabular text-ink-3">{fmtPrice(r.open)}</td>
                         <td className="text-right font-mono tabular text-ink-3">{fmtPrice(r.high)}</td>
                         <td className="text-right font-mono tabular text-ink-3">{fmtPrice(r.low)}</td>
-                        <td className="text-right text-2xs font-mono text-ink-4">{fmtAgo(r.as_of)}</td>
+                        <td className="text-right text-2xs font-mono text-ink-4">{r.as_of?.length === 10 ? r.as_of : r.as_of ? fmtAgo(r.as_of) : 'Unknown'}</td>
                         <td className="text-right" onClick={(e) => e.stopPropagation()}>
                           <button
                             onClick={() => addToWatchlist(r.symbol)}
-                            title={watchlists[0] ? `Add to ${watchlists[0].name}` : 'No watchlist'}
+                            title={watchlists[0] ? `Add to ${watchlists[0].name} (${watchlists[0].virtual ? 'this browser' : 'account'})` : 'No watchlist'}
                             className="text-ink-5 hover:text-warn transition p-1"
                           >
                             <Star size={13} />

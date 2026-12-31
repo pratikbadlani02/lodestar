@@ -441,7 +441,7 @@ export default function Watchlists() {
                       {l.virtual
                         ? <PanelRight size={12} className={selectedId === l.id ? 'text-accent' : 'text-ink-5'} />
                         : <Star size={12} className={selectedId === l.id ? 'text-warn' : 'text-ink-5'} />}
-                      <span className="flex-1 text-xs truncate">{l.name}</span>
+                      <span className="flex-1 text-xs truncate">{l.name}<span className="block text-2xs text-ink-4">{l.virtual ? 'This browser' : 'Account'}</span></span>
                       <span className="text-2xs font-mono tabular text-ink-4">{l.symbols.length}</span>
                       {!l.virtual && (
                         <button onClick={(e) => { e.stopPropagation(); deleteList(l.id) }}
@@ -474,9 +474,10 @@ export default function Watchlists() {
                 <span className="text-2xs font-mono tabular text-ink-4">{selected.symbols.length} symbols</span>
                 {selected.virtual && (
                   <span className="text-2xs text-ink-4" title="This is the list shown in the side panel and ticker. It is stored in this browser only; save a copy to keep it in your account and use it on other devices.">
-                    <Pill variant="accent">Side panel</Pill> <span className="hidden md:inline">saved in this browser</span>
+                    <Pill variant="accent">This browser</Pill>
                   </span>
                 )}
+                {!selected.virtual && <Pill variant="neutral">{readonly ? 'Browser + account' : 'Account'}</Pill>}
                 <div className="flex-1" />
                 {selected.virtual && <Button size="sm" icon={Copy} onClick={saveCopy}>Save a copy to my account</Button>}
                 <label className="flex items-center gap-1.5 text-xs text-ink-3 cursor-pointer select-none">

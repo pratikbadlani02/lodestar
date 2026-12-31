@@ -817,6 +817,8 @@ export default function Subsectors() {
   ]
 
   const sectors = taxonomy?.sectors || []
+  const stamps = [detail?.data_ts, summary?.data_ts].filter(stamp => stamp > 0)
+  const oldest = stamps.length ? Math.min(...stamps) : null
   const tabs = [...sectors.map((s) => [s.slug, <SectorHover key={s.slug} slug={s.slug}>{s.name}</SectorHover>]), ['all', 'All sectors']]
   const soonCount = detail
     ? detail.constituents.filter((r) => { const d = soon(earnings[selected]?.[r.symbol]); return d != null && d <= 7 }).length
@@ -831,11 +833,6 @@ export default function Subsectors() {
         subtitle="Subsector watchlists per sector — compare performance, size, valuation, breadth and growth"
         actions={
           <>
-            {ageText(detail?.data_ts ?? summary?.data_ts) && (
-              <span className="hidden md:inline text-2xs text-ink-4" title="Age of the oldest figure on this page; cached data is reused until it passes the cache time">
-                Data from {ageText(detail?.data_ts ?? summary?.data_ts)}
-              </span>
-            )}
             <Select value={ttl} onChange={(e) => changeTtl(Number(e.target.value))} className="!py-1.5 !text-xs max-w-[150px]"
               title="How long loaded prices and fundamentals are reused before being fetched again. Refresh always refetches.">
               {TTL_OPTIONS.map(([sec, label]) => <option key={sec} value={sec}>Cache: {label}</option>)}
@@ -847,6 +844,10 @@ export default function Subsectors() {
         }
       />
 
+      {(summary || detail) && <p className="mb-2 text-xs text-ink-4">
+        Oldest cached data: {oldest ? ageText(oldest) : 'unknown'}
+        {oldest && Date.now() / 1000 - oldest > ttl && <span className="text-warn"> · Older than selected cache window</span>}
+      </p>}
       {guide && <HowToRead onClose={closeGuide} />}
 
       <StockLookup taxonomy={taxonomy} isAdmin={isAdmin} current={selected}
@@ -957,7 +958,7 @@ export default function Subsectors() {
               )}
             </div>
             <SubsectorAbout slug={selected} />
-            <SubsectorAiSummary slug={selected} name={detail?.name} canRefresh={isAdmin} />
+            <SubsectorAiSummary slug={selected} name={detail?.name} members={detail?.constituents} canRefresh={isAdmin} />
             <div className="px-3 pt-1 flex items-center justify-between gap-3">
               <TabStrip tabs={[['valuation', 'Valuation & growth'], ['financials', 'Revenue, profit & cash flow'], ['all', 'All columns']]}
                 active={cols} onChange={setCols} />

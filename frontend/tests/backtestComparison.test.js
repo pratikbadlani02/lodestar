@@ -66,6 +66,13 @@ test('detail uses the last dated balance and preserves a real zero without plott
   assert.equal(equityHistory({}).warning, 'no dated equity observations')
 })
 
+test('detail plots the exchange date of each timestamp without moving date-only labels', () => {
+  const india = equityHistory({ equity_curve: [{ t: '2025-03-06T18:30:00Z', equity: 1000 }] }, 'Asia/Kolkata')
+  assert.equal(india.points[0].time, Date.parse('2025-03-07'))
+  const us = equityHistory({ equity_curve: [{ t: '2025-03-07', equity: 1000 }] }, 'America/New_York')
+  assert.equal(us.points[0].time, Date.parse('2025-03-07'))
+})
+
 test('history ranks only recorded metrics and plots only completed pairs', () => {
   const result = summarizeHistory([
     { status: 'completed', id: 'loss', name: 'Loss', total_return_pct: '-8', sharpe_ratio: '-0.6' },

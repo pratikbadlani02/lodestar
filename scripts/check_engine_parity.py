@@ -54,6 +54,7 @@ def fingerprint(res: dict) -> tuple:
     return (
         str(res["final_equity"]),
         str(res["total_costs"]),
+        [(trade['pnl'], trade['pnl_pct']) for trade in res['trades']],
         [(str(t["entry_time"]), str(t["entry_price"]), str(t["exit_price"]), str(t["qty"]), t["reason"]) for t in res["trades"]],
         [e["equity"] for e in res["equity_curve"]],
     )
@@ -67,6 +68,11 @@ def main() -> int:
     assert all(left["t"] < right["t"] for left, right in zip(sampled, sampled[1:]))
     basket = {symbol: synthetic_bars(seed) for seed, symbol in enumerate("ABCDE")}
     bars = basket["A"]
+    rebalanced = PortfolioBacktestEngine('risk_parity', {'rebalance_days': 5}, capital, **COSTS[1]).run(basket)
+    realized = sum(trade['pnl'] for trade in rebalanced['trades'])
+    discrepancy = abs(rebalanced['final_equity'] - capital - realized)
+    assert discrepancy <= Decimal('0.005') * (len(rebalanced['trades']) + 1), (discrepancy, realized)
+    assert any(trade['reason'] == 'rebalance_trim' for trade in rebalanced['trades'])
     events = [{"quarter": bars.time.iloc[-5].isoformat(), "surprise_pct": 50}]
     for result in (
         PortfolioBacktestEngine("xs_momentum", {}, capital, **COSTS[1]).run(basket),
@@ -75,6 +81,9 @@ def main() -> int:
     ):
         assert result["trades"], "settlement fixture must trade"
         assert Decimal(str(result["equity_curve"][-1]["equity"])) == result["final_equity"]
+        for trade in result['trades']:
+            if abs(trade['pnl']) >= 1:
+                assert trade['pnl'] * trade['pnl_pct'] > 0, trade
     for seed in range(1, 7):
         df = synthetic_bars(seed)
         eval_start = df["time"].iloc[120]          # leaves 120 warm-up bars
@@ -84,6 +93,10 @@ def main() -> int:
                 single = BacktestEngine(strategy, dict(params), capital, **costs).run("X", df, eval_start=eval_start)
                 multi = SignalPortfolioEngine(strategy, dict(params), capital, **costs).run({"X": df}, eval_start=eval_start)
                 for result in (single, multi):
+                    for trade in result['trades']:
+                        notional = trade['entry_price'] * trade['qty']
+                        implied = notional * trade['pnl_pct'] / 100
+                        assert abs(implied - trade['pnl']) < Decimal('0.15'), trade
                     closing = Decimal(str(result["equity_curve"][-1]["equity"]))
                     assert closing == result["final_equity"], (strategy, closing, result["final_equity"])
                     peak = capital

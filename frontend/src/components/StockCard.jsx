@@ -82,7 +82,7 @@ export function AnalystView({ a }) {
             {a.label}
           </span>
         )}
-        {a.analysts ? <span className="text-2xs text-ink-4">{a.analysts} analysts</span> : null}
+        <span className="text-2xs text-ink-4">{a.analysts != null ? `${a.analysts} analysts` : 'Analyst count unknown'} · As of {a.as_of || 'unknown'}</span>
         {a.mean != null && <span className="text-2xs text-ink-4" title="1 = strong buy, 5 = strong sell">score {Number(a.mean).toFixed(1)}/5</span>}
       </div>
       {total > 0 && (
@@ -216,7 +216,7 @@ function Financials({ symbol, compact }) {
               className={`px-2.5 py-1 capitalize transition ${view === v ? 'bg-accent/20 text-accent' : 'text-ink-3 hover:text-ink-1'}`}>{v}</button>
           ))}
         </div>
-        <span className="text-2xs text-ink-5">{cur ? `Amounts in ${cur} · ` : ''}{data.source}</span>
+        <span className="text-2xs text-ink-5">Currency: {data.currency || 'unknown'} · {data.source || 'Source unknown'}</span>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-2xs">

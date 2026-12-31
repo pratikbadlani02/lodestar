@@ -61,7 +61,7 @@ export default function Crypto() {
       <PageHeader
         icon={Bitcoin}
         title="Crypto"
-        subtitle={`24/7 markets · ${updatedAt ? `Updated ${updatedAt.toLocaleTimeString()}` : 'Loading…'}`}
+        subtitle={`Research only · 24/7 markets · ${updatedAt ? `Fetched ${updatedAt.toLocaleTimeString()}` : 'Loading…'}`}
         actions={
           <IconButton icon={RefreshCw} label="Refresh" onClick={load} className={loading ? 'animate-spin' : ''} />
         }

@@ -66,6 +66,7 @@ export function MarketProvider({ children }) {
     function handler(e) {
       if (e.key === MARKET_KEY && e.newValue && MARKETS[e.newValue]) {
         setMarketState(e.newValue)
+        window.dispatchEvent(new CustomEvent('market:change', { detail: e.newValue }))
       }
     }
     window.addEventListener('storage', handler)

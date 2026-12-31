@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { Briefcase, PieChart, DollarSign, TrendingUp } from 'lucide-react'
-import { api } from '../lib/api'
+import { useMarket } from '../lib/MarketContext'
 import { useStore, selectPositions } from '../lib/store'
 import EmptyState from '../components/ui/EmptyState'
-import { Card, SectionHeader, PageShell, PageHeader } from '../components/ui/primitives'
-import { Donut, PnlCell, MagBar, MiniEquityCurve } from '../components/ui/charts'
+import { Alert, Button, Card, SectionHeader, PageShell, PageHeader } from '../components/ui/primitives'
+import { Donut, PnlCell, MagBar } from '../components/ui/charts'
 import { activeCurrency, fmtPrice } from '../components/ui/format'
 
 function fmtUsd(n) {
@@ -26,23 +26,17 @@ export default function Positions() {
   // Positions come from the global store — Layout has already mounted the WS,
   // so updates flow in as order_update / position_closed events fire.
   const positions = useStore(selectPositions)
-  const [equityCurve, setEquityCurve] = useState([])
-
-  // Pull 30-day equity curve for the header sparkline
-  useEffect(() => {
-    api.getEquityCurve(30)
-      .then((r) => {
-        const pts = (r?.points || r || []).map((p) => Number(p.equity ?? p.value ?? p.v))
-          .filter((x) => Number.isFinite(x))
-        setEquityCurve(pts)
-      })
-      .catch(() => setEquityCurve([]))
-  }, [])
-
-  const totalValue = positions.reduce((s, p) => s + Number(p.market_value || 0), 0)
-  const totalPL = positions.reduce((s, p) => s + Number(p.unrealized_pl || 0), 0)
-  const totalCost = positions.reduce((s, p) => s + Number(p.cost_basis || (Number(p.avg_entry_price) * Number(p.qty)) || 0), 0)
-  const totalPlPct = totalCost > 0 ? (totalPL / totalCost) * 100 : null
+  const { market, meta } = useMarket()
+  const loaded = useStore(state => state.positionsMarket) === market
+  const failed = useStore(state => state.positionsFailed)
+  const priced = positions.filter(position => position.market_value != null)
+  const complete = priced.length === positions.length
+  const totalValue = complete ? positions.reduce((sum, position) => sum + Number(position.market_value), 0) : null
+  const totalPL = positions.every(position => position.unrealized_pl != null)
+    ? positions.reduce((sum, position) => sum + Number(position.unrealized_pl), 0) : null
+  const totalCost = positions.every(position => position.cost_basis != null)
+    ? positions.reduce((sum, position) => sum + Number(position.cost_basis), 0) : null
+  const totalPlPct = totalCost > 0 && totalPL != null ? (totalPL / totalCost) * 100 : null
 
   // Build donut data: each position as a slice by market value
   const donutData = useMemo(() => {
@@ -64,14 +58,20 @@ export default function Positions() {
 
   // Max position size for MagBar normalization
   const maxValue = useMemo(() => Math.max(1, ...positions.map((p) => Math.abs(Number(p.market_value || 0)))), [positions])
+  const gross = donutData.reduce((sum, row) => sum + row.value, 0)
+
+  if (!loaded) return <PageShell><PageHeader icon={Briefcase} title="Positions" />
+    {failed ? <Alert variant="error">Positions unavailable. <Button onClick={() => useStore.getState().loadPositions()}>Retry</Button></Alert> : <p>Loading positions...</p>}
+  </PageShell>
 
   return (
     <PageShell>
       <PageHeader
         icon={Briefcase}
         title="Positions"
-        subtitle="Live from broker · refreshes every 10s"
+        subtitle={`${meta.label} · ${meta.currency} · ${priced.length} of ${positions.length} holdings priced · Allocation uses priced holdings only`}
       />
+      {failed && <Alert variant="warn">Refresh failed. Showing the last available positions. <Button onClick={() => useStore.getState().loadPositions()}>Retry</Button></Alert>}
 
       {/* Top stats row */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-3 mb-3">
@@ -84,11 +84,7 @@ export default function Positions() {
             </div>
             <DollarSign size={16} className="text-ink-4" />
           </div>
-          {equityCurve.length > 1 && (
-            <div className="mt-2 -mx-2">
-              <MiniEquityCurve values={equityCurve} height={42} />
-            </div>
-          )}
+          <div className="text-xs text-ink-4">Reported cost basis: {fmtUsd(totalCost)}</div>
         </Card>
 
         {/* Total P/L card */}
@@ -99,7 +95,7 @@ export default function Positions() {
           </div>
           <div>
             <div className={`text-2xl font-mono tabular font-bold ${totalPL >= 0 ? 'text-up' : 'text-down'}`}>
-              {totalPL >= 0 ? '+' : ''}{fmtUsd(totalPL)}
+              {totalPL != null && totalPL >= 0 ? '+' : ''}{fmtUsd(totalPL)}
             </div>
             {totalPlPct != null && (
               <div className="mt-1">
@@ -119,7 +115,7 @@ export default function Positions() {
           <div>
             <div className="text-2xl font-mono tabular font-bold text-ink-1">{positions.length}</div>
             <div className="text-2xs text-ink-4 mt-1">
-              {positions.filter((p) => Number(p.unrealized_pl) >= 0).length} winners ·{' '}
+              {positions.filter((p) => Number(p.unrealized_pl) > 0).length} winners ·{' '}
               {positions.filter((p) => Number(p.unrealized_pl) < 0).length} losers
             </div>
           </div>
@@ -127,23 +123,23 @@ export default function Positions() {
       </div>
 
       {/* Mid row: donut allocation + sector breakdown (or table inline) */}
-      {donutData.length > 0 && (
+      {positions.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 mb-3">
-          <Card className="lg:col-span-4 p-4">
+          <Card className="lg:col-span-4 p-4 min-w-0">
             <SectionHeader icon={PieChart} title="Allocation by Position" />
             <div className="flex items-center justify-center pt-4">
-              <Donut
+              {gross > 0 ? <Donut
                 data={donutData}
                 size={180}
                 thickness={22}
                 centerLabel="positions"
-                centerValue={String(positions.length)}
-              />
+                centerValue={String(priced.length)}
+              /> : <span>Allocation unavailable</span>}
             </div>
             <div className="mt-3 space-y-1 max-h-32 overflow-y-auto">
               {donutData.map((d, i) => {
                 const palette = ['#22d3ee', '#a78bfa', '#f472b6', '#fbbf24', '#34d399', '#fb7185', '#60a5fa', '#f97316']
-                const pct = (d.value / totalValue) * 100
+                const pct = (d.value / gross) * 100
                 return (
                   <div key={d.name} className="flex items-center gap-2 text-2xs">
                     <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: palette[i % palette.length] }} />
@@ -155,8 +151,8 @@ export default function Positions() {
             </div>
           </Card>
 
-          <div className="lg:col-span-8">
-            <Card className="overflow-hidden h-full">
+          <div className="lg:col-span-8 min-w-0">
+            <Card className="overflow-x-auto h-full">
               <SectionHeader icon={Briefcase} title="Holdings" />
               <table className="w-full text-sm t-dense">
                 <thead>
@@ -164,50 +160,45 @@ export default function Positions() {
                     <th className="text-left">Symbol</th>
                     <th className="text-left">Side</th>
                     <th className="text-right">Qty</th>
+                    <th className="text-right">Available</th>
                     <th className="text-right">Avg Entry</th>
                     <th className="text-right">Current</th>
+                    <th className="text-right">Mark time</th>
                     <th className="text-right">Market Value</th>
                     <th className="text-left w-28">Weight</th>
-                    <th className="text-right">P/L $</th>
+                    <th className="text-right">P/L {meta.currency}</th>
                     <th className="text-right">P/L %</th>
                   </tr>
                 </thead>
                 <tbody className="font-mono text-xs">
                   {positions.map((p) => {
-                    const mv = Number(p.market_value || 0)
-                    const pl = Number(p.unrealized_pl || 0)
-                    const pct = Number(p.unrealized_plpc || 0) * 100
+                    const mv = p.market_value == null ? null : Number(p.market_value)
+                    const pl = p.unrealized_pl == null ? null : Number(p.unrealized_pl)
+                    const pct = p.unrealized_plpc == null ? null : Number(p.unrealized_plpc) * 100
                     return (
                       <tr key={p.symbol}>
                         <td className="font-semibold text-ink-1">{p.symbol}</td>
                         <td className={p.side === 'long' ? 'text-up' : 'text-down'}>{p.side}</td>
                         <td className="text-right text-ink-2">{p.qty}</td>
+                        <td className="text-right text-ink-2">{p.qty_available ?? 'Unknown'}</td>
                         <td className="text-right text-ink-2">{fmtPrice(p.avg_entry_price)}</td>
                         <td className="text-right text-ink-2">{fmtPrice(p.current_price)}</td>
+                        <td className="text-right text-ink-3 whitespace-nowrap">{p.mark_time ? new Date(p.mark_time).toLocaleString() : 'Unknown'}</td>
                         <td className="text-right text-ink-1 font-semibold">{fmtUsdCompact(mv)}</td>
                         <td>
-                          <MagBar value={mv} scale={maxValue} height={6} />
+                          {mv != null && <MagBar value={Math.abs(mv)} scale={maxValue} height={6} />}
                         </td>
                         <td className={`text-right font-semibold ${pl >= 0 ? 'text-up' : 'text-down'}`}>
-                          {pl >= 0 ? '+' : ''}{fmtUsdCompact(pl)}
+                          {pl != null && pl >= 0 ? '+' : ''}{fmtUsdCompact(pl)}
                         </td>
                         <td className="text-right">
-                          <PnlCell value={pct} scale={10} />
+                          {pct != null ? <PnlCell value={pct} scale={10} /> : 'Unknown'}
                         </td>
                       </tr>
                     )
                   })}
                 </tbody>
               </table>
-              {positions.length === 0 && (
-                <EmptyState
-                  icon={Briefcase}
-                  title="No open positions"
-                  body="Buy a symbol to open your first position — orders fill into positions automatically."
-                  action={() => window.dispatchEvent(new CustomEvent('order-ticket:open', { detail: { side: 'buy' } }))}
-                  actionLabel="Open order ticket"
-                />
-              )}
             </Card>
           </div>
         </div>
@@ -218,9 +209,7 @@ export default function Positions() {
           <EmptyState
             icon={Briefcase}
             title="No open positions"
-            body="Buy a symbol to open your first position — orders fill into positions automatically."
-            action={() => window.dispatchEvent(new CustomEvent('order-ticket:open', { detail: { side: 'buy' } }))}
-            actionLabel="Open order ticket"
+            body="No holdings were reported for this market."
           />
         </Card>
       )}

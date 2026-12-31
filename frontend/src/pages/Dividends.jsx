@@ -11,28 +11,12 @@ import { Card } from '../components/ui/primitives'
 import { PnlCell, MiniEquityCurve } from '../components/ui/charts'
 import EmptyState from '../components/ui/EmptyState'
 import { activeCurrency } from '../components/ui/format'
+import { calendarDay, dividendGrowth } from '../lib/researchDates'
 
 const fmt = (v, d = 2) => (v == null || Number.isNaN(Number(v)) ? '—' : Number(v).toFixed(d))
 const fmtPct = (v, d = 2) =>
   v == null || Number.isNaN(v) ? '—' : `${(Number(v) * 100).toFixed(d)}%`
-const fmtDate = (s) => {
-  if (!s) return '—'
-  try { return new Date(s).toLocaleDateString() } catch { return s }
-}
-
-// 5y compound annual dividend growth rate from history
-function growthRate(history) {
-  if (!history || history.length < 6) return null
-  // history is newest-first; reverse for chronological
-  const chrono = history.slice().reverse()
-  // Take ~5y ago vs latest (assume 4 dividends/year ≈ 20 entries back)
-  const latest = Number(chrono[chrono.length - 1]?.amount)
-  const past = Number(chrono[Math.max(0, chrono.length - 21)]?.amount)
-  if (!latest || !past || past === 0) return null
-  // CAGR over the period: (latest / past)^(1/years) - 1
-  const years = 5
-  return (Math.pow(latest / past, 1 / years) - 1) * 100
-}
+const fmtDate = value => calendarDay(value) || 'Unknown'
 
 // Annualized dividend per share for each year (sum of trailing 4 quarters)
 function annualSeries(history) {
@@ -72,6 +56,7 @@ export default function Dividends({ embedded = false }) {
     async function load() {
       if (!symbol) return
       setError('')
+      setData(null); setSplits(null); setEsg(null)
       try {
         const [d, sp, e] = await Promise.all([
           api.getDividends(symbol),
@@ -89,7 +74,7 @@ export default function Dividends({ embedded = false }) {
   }, [symbol])
 
   const annualBars = useMemo(() => annualSeries(data?.history), [data])
-  const growth5y = useMemo(() => growthRate(data?.history), [data])
+  const growth5y = dividendGrowth(annualBars)
   const sparkValues = useMemo(() => annualBars.map((b) => b.total), [annualBars])
 
   // Yield vs 5y average
@@ -127,9 +112,9 @@ export default function Dividends({ embedded = false }) {
             label="5y Growth (CAGR)"
             value={growth5y != null ? `${growth5y >= 0 ? '+' : ''}${growth5y.toFixed(2)}%` : '—'}
             tone={growth5y != null ? (growth5y > 5 ? 'text-up' : growth5y < 0 ? 'text-down' : 'text-ink-1') : 'text-ink-4'} />
-          <StatTile label="Last Paid"
-            value={fmtDate(data.last_dividend_date)}
-            sub={data.last_dividend_value ? `${activeCurrency()}${fmt(data.last_dividend_value, 4)}/sh` : null} />
+          <StatTile label="Latest historical ex-date"
+            value={fmtDate(data.history?.[0]?.date)}
+            sub="Payment date unavailable" />
         </div>
       )}
 
@@ -141,8 +126,8 @@ export default function Dividends({ embedded = false }) {
               <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-white/[0.04] text-accent">
                 <Coins size={11} />
               </span>
-              <h3 className="text-2xs font-semibold text-ink-2 uppercase tracking-[0.14em]">Dividend History (per payment)</h3>
-              <span className="ml-auto text-2xs text-ink-4">{data.history.length} payments</span>
+              <h3 className="text-2xs font-semibold text-ink-2 uppercase tracking-[0.14em]">Dividend history by ex-date</h3>
+              <span className="ml-auto text-2xs text-ink-4">{data.history.length} events</span>
             </div>
             <div className="p-4">
               <ResponsiveContainer width="100%" height={220}>
@@ -192,7 +177,7 @@ export default function Dividends({ embedded = false }) {
                 <tbody>
                   {annualBars.slice().reverse().map((b, i, arr) => {
                     const prev = arr[i + 1]?.total
-                    const yoy = prev > 0 ? ((b.total - prev) / prev) * 100 : null
+                    const yoy = prev > 0 && Number(b.year) < new Date().getFullYear() ? ((b.total - prev) / prev) * 100 : null
                     return (
                       <tr key={b.year}>
                         <td className="font-mono text-ink-2">{b.year}</td>
@@ -213,7 +198,7 @@ export default function Dividends({ embedded = false }) {
           <EmptyState
             icon={Coins}
             title="No dividend history"
-            body="This company has not paid dividends in the recorded history."
+            body="No dividend records returned by the data provider."
           />
         </Card>
       )}

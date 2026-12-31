@@ -1,7 +1,7 @@
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import {
-  Bot, BarChart3, ListOrdered, Briefcase,
+  Bot, BarChart3, ListOrdered, Briefcase, PieChart,
   ShieldAlert, Settings, LogOut, LogIn, Lock, Activity, AlertTriangle,
   Sparkles, Bell, Shield, GitCompare, Star, Newspaper, BellRing, Users,
   TrendingUp, Filter, Zap, FlaskConical,
@@ -54,8 +54,17 @@ const NAV_GROUPS = [
   // tabs inside the Stocks page (per-symbol research), so they're no longer
   // top-level menu items. Earnings (calendar) and Compare (multi-symbol) stay.
   { id: 'research', label: 'Research', items: [
+    { to: '/watchlists',  icon: Star,         label: 'Watchlists',   priv: true, desc: 'Your own lists of stocks to follow, with notes, target prices, tags, performance and valuation columns.' },
+    { to: '/subsectors',  icon: Boxes,        label: 'Subsectors',   priv: true, desc: 'Compare industry groups on performance, valuation and growth.' },
     { to: '/earnings',    icon: Calendar,     label: 'Earnings', desc: 'Calendar of upcoming company earnings reports. Prices often jump or drop on these days.' },
     { to: '/compare',     icon: GitCompare,   label: 'Compare Symbols', desc: 'Put up to six stocks side by side on valuation, growth and profitability.' },
+  ]},
+  { id: 'strategy', label: 'Strategy Lab', items: [
+    { to: '/backtests',   icon: BarChart3,    label: 'Backtests',        priv: true, desc: 'Replay a strategy on past prices to see how it would have done. Past results don’t guarantee the future.' },
+    { to: '/backtest-compare', icon: GitCompare, label: 'Compare Backtests', priv: true, desc: 'Compare returns, drawdowns and trading costs across two historical simulations.' },
+    { to: '/portfolio-lab', icon: PieChart, label: 'Portfolio Simulator', priv: true, desc: 'Test a buy-and-hold allocation against SPY or the Nifty 50, with costs and cash.' },
+    { to: '/optimizer',   icon: Sparkles,     label: 'Optimizer',        priv: true, desc: 'Rank settings on earlier sessions and evaluate the selected parameters on a separate holdout.' },
+    { to: '/strategies',  icon: Bot,          label: 'Strategies',       priv: true, desc: 'Automated trading rules. They start paused, and every order still passes the risk checks.' },
   ]},
   { id: 'trade', label: 'Trade', items: [
     { to: '/coach',       icon: GraduationCap, label: 'Guided Trade', desc: 'Guided practice: reads a stock’s analysis in plain English, checks your understanding, then lets you place a safe practice trade.' },
@@ -63,14 +72,6 @@ const NAV_GROUPS = [
     { to: '/paper',       icon: FlaskConical, label: 'Paper Trade',  priv: true, desc: 'Practice trading with pretend money against real prices. No real money is at risk.' },
     { to: '/orders',      icon: ListOrdered,  label: 'Orders',       priv: true, desc: 'Every order placed, by you or by a strategy: pending, filled or rejected by the risk checks.' },
     { to: '/positions',   icon: Briefcase,    label: 'Positions',    priv: true, desc: 'What you hold right now, with profit and loss on each holding.' },
-    { to: '/watchlists',  icon: Star,         label: 'Watchlists',   priv: true, desc: 'Your own lists of stocks to follow, with notes, target prices, tags, performance and valuation columns.' },
-    { to: '/subsectors',  icon: Boxes,        label: 'Subsectors',   priv: true, desc: 'Industry groups (e.g. Semiconductors, Cybersecurity) compared on performance, valuation and growth. Hover anything to learn what it means.' },
-  ]},
-  { id: 'strategy', label: 'Strategy', items: [
-    { to: '/strategies',  icon: Bot,          label: 'Strategies',       priv: true, desc: 'Automated trading rules. They start paused, and every order still passes the risk checks.' },
-    { to: '/backtests',   icon: BarChart3,    label: 'Backtests',        priv: true, desc: 'Replay a strategy on past prices to see how it would have done. Past results don’t guarantee the future.' },
-    { to: '/backtest-compare', icon: GitCompare, label: 'Compare Backtests', priv: true, desc: 'Two backtests side by side so you can see which held up better.' },
-    { to: '/optimizer',   icon: Sparkles,     label: 'Optimizer',        priv: true, desc: 'Tries many settings for a strategy to find what worked best. Beware of overfitting: the best past setting often disappoints later.' },
   ]},
   { id: 'risk', label: 'Risk & Alerts', items: [
     { to: '/risk',        icon: Shield,       label: 'Risk Analytics',   priv: true, desc: 'How risky your portfolio is: a typical bad day (VaR), market sensitivity (beta), concentration and correlation.' },

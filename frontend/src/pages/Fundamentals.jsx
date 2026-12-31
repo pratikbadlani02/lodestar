@@ -23,8 +23,7 @@ function fmtPct(v, d = 2) {
   return `${(Number(v) * 100).toFixed(d)}%`
 }
 function fmtDate(s) {
-  if (!s) return '—'
-  try { return new Date(s).toLocaleDateString(undefined, { year: 'numeric', month: 'short' }) } catch { return s }
+  return s ? String(s).slice(0, 10) : 'Unknown'
 }
 
 // Tile in the key-stats grid; semantic tone optional
@@ -125,6 +124,7 @@ export default function Fundamentals({ embedded = false }) {
     async function load() {
       if (!symbol) return
       setLoading(true); setError('')
+      setProfile(null); setStmts(null)
       try {
         const [p, s] = await Promise.all([
           api.getProfile(symbol),
@@ -160,6 +160,7 @@ export default function Fundamentals({ embedded = false }) {
   return (
     <div className={embedded ? 'space-y-3 md:space-y-4' : 'p-3 sm:p-4 md:p-6 space-y-3 md:space-y-4 max-w-[1400px] mx-auto'}>
       {!embedded && <SymbolHeader activePage="fundamentals" />}
+      {stmts && <p className="text-xs text-ink-3">Fiscal period ends · {period} · Reporting currency: {profile?.financialCurrency || 'unknown'} · Quote currency: {profile?.currency || 'unknown'}</p>}
 
       {error && (
         <div className="bg-down/10 border border-down/30 text-down text-sm rounded-lg px-3 py-2">{error}</div>
@@ -190,13 +191,13 @@ export default function Fundamentals({ embedded = false }) {
             <span className="ml-auto flex items-center gap-3 text-2xs">
               {revGrowth != null && (
                 <span className="flex items-center gap-1">
-                  <span className="text-ink-4">Rev YoY:</span>
+                  <span className="text-ink-4">Rev {period === 'annual' ? 'YoY' : 'QoQ'}:</span>
                   <PnlCell value={revGrowth} scale={30} />
                 </span>
               )}
               {niGrowth != null && (
                 <span className="flex items-center gap-1">
-                  <span className="text-ink-4">NI YoY:</span>
+                  <span className="text-ink-4">NI {period === 'annual' ? 'YoY' : 'QoQ'}:</span>
                   <PnlCell value={niGrowth} scale={50} />
                 </span>
               )}

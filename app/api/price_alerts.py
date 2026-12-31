@@ -22,6 +22,7 @@ async def create_price_alert(
     alert = PriceAlert(
         owner=user,
         symbol=payload.symbol.upper(),
+        alert_type=payload.alert_type,
         condition=payload.condition,
         threshold=payload.threshold,
         message=payload.message,

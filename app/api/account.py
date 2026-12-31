@@ -64,6 +64,11 @@ async def get_positions(
     return [
         {
             "symbol": p.get("symbol"),
+            "market": get_market(market).value,
+            "currency": meta(market)['currency'],
+            "qty_available": p.get('qty_available'),
+            "cost_basis": p.get('cost_basis'),
+            "mark_time": p.get('mark_time'),
             "qty": p.get("qty"),
             "avg_entry_price": p.get("avg_entry_price"),
             "current_price": p.get("current_price"),

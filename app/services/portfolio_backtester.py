@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from app.services.backtest_metrics import settle_curve
+from app.services.backtest_metrics import settle_curve, trade_return_pct
 
 from app.core.logging import get_logger
 from app.core.models import OrderSide
@@ -83,7 +83,6 @@ class PortfolioBacktestEngine:
             # qty is SIGNED (long > 0, short < 0); pnl works for both sides.
             # Round-trip commission on the entry and exit notionals (slippage is already in the fills).
             pnl = (exit_price - entry_price) * qty - self.costs.fee(entry_price * abs(qty)) - self.costs.fee(exit_price * abs(qty))
-            pnl_pct = ((exit_price / entry_price - 1.0) * 100 * (1 if qty >= 0 else -1)) if entry_price else 0.0
             trades.append({
                 "symbol": s, "side": OrderSide.BUY.value if qty > 0 else OrderSide.SELL.value,
                 "entry_time": entry_time.to_pydatetime() if hasattr(entry_time, "to_pydatetime") else entry_time,
@@ -92,7 +91,7 @@ class PortfolioBacktestEngine:
                 "exit_price": Decimal(str(round(exit_price, 4))),
                 "qty": Decimal(str(round(abs(qty), 8))),
                 "pnl": Decimal(str(round(pnl, 2))),
-                "pnl_pct": Decimal(str(round(pnl_pct, 4))),
+                "pnl_pct": trade_return_pct(pnl, entry_price * abs(qty)),
                 "reason": reason,
             })
 

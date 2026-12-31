@@ -6,12 +6,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
+from app.core.markets import detect_market, meta
 from app.core.models import Backtest, BacktestStatus, BacktestTrade
 from app.core.schemas import BacktestCreate, BacktestRead, BacktestTradeRead
 from app.core.security import get_current_user, require_admin
 from app.services.audit import audit
+from app.services.backtest_metrics import compare_benchmark, session_equity
 from app.services.costs import COST_PARAM_KEYS, CostModel
 from app.services.event_backtester import EVENT_REGISTRY
+from app.services.market_data import benchmark_closes
 from app.services.options_backtester import OPTIONS_REGISTRY
 from app.strategies.cross_sectional import CROSS_SECTIONAL_REGISTRY
 from app.strategies.registry import STRATEGY_REGISTRY
@@ -89,6 +92,27 @@ async def get_backtest(
     if not bt:
         raise HTTPException(status_code=404, detail="Backtest not found")
     return bt
+
+
+@router.get("/{backtest_id}/benchmark")
+def get_benchmark(run: Backtest = Depends(get_backtest)) -> dict:
+    """Compare one completed run against its market's daily price benchmark."""
+    markets = {detect_market(symbol) for symbol in run.symbols if symbol.strip()}
+    if run.status != BacktestStatus.COMPLETED or len(markets) != 1:
+        raise HTTPException(422, "Select a completed single-market backtest.")
+    market = meta(markets.pop())
+    symbol = market["benchmark"]
+    balances = session_equity(run.equity_curve or [], market["timezone"])
+    if len(balances) < 2:
+        raise HTTPException(422, "At least two dated equity values are required.")
+    if run.final_equity is None or abs(balances[max(balances)] - float(run.final_equity)) >= 0.005:
+        raise HTTPException(422, "Rerun this simulation to reconcile closing equity before comparing.")
+    try:
+        closes = benchmark_closes(symbol, min(balances), max(balances))
+    except Exception as exc:
+        raise HTTPException(503, "Benchmark prices are temporarily unavailable.") from exc
+    result = compare_benchmark(run.equity_curve, closes, market["timezone"])
+    return {"symbol": symbol, **result}
 
 
 @router.get("/{backtest_id}/trades", response_model=list[BacktestTradeRead])

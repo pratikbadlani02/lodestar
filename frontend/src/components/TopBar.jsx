@@ -8,7 +8,7 @@ import { useDensity } from '../lib/DensityContext'
 import { useMarket, MARKETS, marketOf, currencySymbolOf } from '../lib/MarketContext'
 import { api } from '../lib/api'
 import { fmt, fmtSigned, fmtSignedPct } from './ui/format'
-import { searchSymbols, nameFor, typeLabel } from '../lib/symbolDirectory'
+import { searchSymbols, nameFor, typeLabel, exchangeLabel } from '../lib/symbolDirectory'
 
 function useClickOutside(ref, onOutside) {
   useEffect(() => {
@@ -160,7 +160,7 @@ export default function TopBar({ onMenuOpen }) {
                   <button onClick={() => commit(it.s)} className="flex-1 min-w-0 flex items-center gap-2.5 text-left px-2.5 py-1.5">
                     <span className="font-mono font-semibold text-xs text-ink-1 shrink-0 w-16 truncate">{it.s}</span>
                     {it.n && <span className="text-2xs text-ink-3 truncate flex-1">{it.n}</span>}
-                    {it.t && <span className="text-[10px] text-ink-5 uppercase tracking-wider shrink-0">{typeLabel(it.t)}</span>}
+                    <span className="text-[10px] text-ink-4 shrink-0">{it.t && `${typeLabel(it.t)} · `}{exchangeLabel(it.s)}</span>
                   </button>
                   {isRecent && (
                     <button

@@ -2,10 +2,12 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.db import get_db
+from app.core.markets import detect_market
 from app.core.models import Strategy, StrategyStatus
 from app.core.schemas import StrategyCreate, StrategyRead, StrategyUpdate
 from app.core.security import get_current_user, require_admin
@@ -100,17 +102,24 @@ async def update(
     db: AsyncSession = Depends(get_db),
     user: str = Depends(require_admin),
 ) -> Strategy:
+    activating = payload.status == StrategyStatus.ACTIVE
+    if activating and (not payload.paper_reviewed or settings.is_live_trading):
+        raise HTTPException(status_code=409, detail='Activation requires review and a paper configuration.')
+    if payload.status is not None:
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtext('strategy-status'))))
     result = await db.execute(select(Strategy).where(Strategy.id == strategy_id))
     s = result.scalar_one_or_none()
     if not s:
         raise HTTPException(status_code=404, detail="Strategy not found")
 
-    data = payload.model_dump(exclude_unset=True)
-    if data.get("status") == StrategyStatus.ACTIVE and not _known_type(s.strategy_type):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Strategy type '{s.strategy_type}' is no longer supported and cannot be activated.",
-        )
+    data = payload.model_dump(exclude_unset=True, exclude={'paper_reviewed'})
+    if activating:
+        if s.strategy_type not in STRATEGY_REGISTRY:
+            raise HTTPException(status_code=400, detail='This strategy is not supported for paper signals.')
+        if set(data) != {'status'} or not s.symbols or len({detect_market(symbol) for symbol in s.symbols}) != 1:
+            raise HTTPException(status_code=400, detail='Review one saved, single-market strategy before activation.')
+    elif s.status == StrategyStatus.ACTIVE and set(data) != {'status'}:
+        raise HTTPException(status_code=409, detail='Pause the strategy before changing its parameters.')
     if data.get("name") and data["name"] != s.name:
         clash = (await db.execute(
             select(Strategy.id).where(Strategy.name == data["name"], Strategy.id != s.id)
@@ -134,7 +143,7 @@ async def update(
     await audit(
         db, actor=user, action="strategy_updated",
         resource=f"strategy:{strategy_id}",
-        details=data,
+        details=payload.model_dump(mode='json', exclude_unset=True),
     )
     await db.flush()
     await db.refresh(s)

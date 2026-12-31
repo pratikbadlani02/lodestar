@@ -18,6 +18,7 @@ const Positions         = lazy(() => import('./pages/Positions'))
 const AuditLog          = lazy(() => import('./pages/AuditLog'))
 const Settings          = lazy(() => import('./pages/Settings'))
 const Optimizer         = lazy(() => import('./pages/Optimizer').then(m => ({ default: m.default })))
+const PortfolioLab      = lazy(() => import('./pages/PortfolioLab'))
 const OptimizerDetail   = lazy(() => import('./pages/Optimizer').then(m => ({ default: m.OptimizerDetail })))
 const Alerts            = lazy(() => import('./pages/Alerts'))
 const RiskAnalytics     = lazy(() => import('./pages/RiskAnalytics'))
@@ -134,6 +135,7 @@ export default function App() {
         <Route path="backtests/:id"           element={<Private><S><BacktestDetail /></S></Private>} />
         <Route path="backtest-compare"        element={<Private><S><BacktestCompare /></S></Private>} />
         <Route path="optimizer"               element={<Private><S><Optimizer /></S></Private>} />
+        <Route path="portfolio-lab"           element={<Private><S><PortfolioLab /></S></Private>} />
         <Route path="optimizer/:id"           element={<Private><S><OptimizerDetail /></S></Private>} />
         <Route path="risk"                    element={<Private><S><RiskAnalytics /></S></Private>} />
         <Route path="alerts"                  element={<Private><S><Alerts /></S></Private>} />

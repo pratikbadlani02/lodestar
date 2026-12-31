@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { BellRing, Plus, Trash2, CheckCircle, Clock } from 'lucide-react'
 import { api, connectWebSocket } from '../lib/api'
+import { currencySymbolOf } from '../lib/MarketContext'
+import { startPolling } from '../lib/polling'
 import {
   PageShell, PageHeader, Card, Button, IconButton, Modal,
   Input, Select, FormField, Alert, Pill, SkeletonRows,
@@ -11,19 +13,20 @@ export default function PriceAlerts() {
   const [alerts, setAlerts] = useState([])
   const [showCreate, setShowCreate] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
 
   async function load() {
-    try { setAlerts(await api.listPriceAlerts().catch(() => [])) }
+    try { setAlerts(await api.listPriceAlerts()); setFailed(false) }
+    catch { setFailed(true) }
     finally { setLoading(false) }
   }
 
   useEffect(() => {
-    load()
-    const i = setInterval(load, 15000)
+    const stop = startPolling(load, 15000)
     const ws = connectWebSocket((msg) => {
       if (msg.type === 'price_alert_triggered') load()
     })
-    return () => { clearInterval(i); ws.close() }
+    return () => { stop(); ws.close() }
   }, [])
 
   async function remove(id) {
@@ -39,7 +42,7 @@ export default function PriceAlerts() {
       <PageHeader
         icon={BellRing}
         title="Price Alerts"
-        subtitle="Get notified when a symbol crosses a price threshold"
+        subtitle="Periodic checks while the service is awake. Evaluation time is not the quote time."
         actions={
           <Button variant="primary" icon={Plus} onClick={() => setShowCreate(true)}>
             New Alert
@@ -47,7 +50,7 @@ export default function PriceAlerts() {
         }
       />
 
-      {loading ? (
+      {failed ? <Alert variant="error">Alerts unavailable. <Button onClick={load}>Retry</Button></Alert> : loading ? (
         <Card className="p-5"><SkeletonRows count={3} cols={3} /></Card>
       ) : (
         <div className="space-y-5">
@@ -60,7 +63,7 @@ export default function PriceAlerts() {
                 <EmptyState
                   icon={BellRing}
                   title="No active alerts"
-                  body="Create your first price-based notification — alerts fire over WebSocket and email."
+                  body="No pending price, volume or change alerts."
                   action={() => setShowCreate(true)}
                   actionLabel="New Alert"
                 />
@@ -107,7 +110,8 @@ function AlertCard({ alert: a, onDelete }) {
         <div className="flex items-center gap-2 mb-1 flex-wrap">
           <span className="font-mono font-semibold text-ink-1">{a.symbol}</span>
           <Pill variant={a.condition === 'above' ? 'up' : 'down'} className="uppercase">
-            {a.condition === 'above' ? '↑' : '↓'} {a.condition} ${Number(a.threshold).toFixed(2)}
+            {a.alert_type === 'volume' ? 'Volume' : a.alert_type === 'pct_change' ? 'Change from open' : 'Price'} {a.condition === 'above' ? '≥' : '≤'}{' '}
+            {a.alert_type === 'price' && currencySymbolOf(a.symbol)}{Number(a.threshold).toLocaleString(undefined, { maximumFractionDigits: 8 })}{a.alert_type === 'pct_change' && '%'}
           </Pill>
           {triggered && a.triggered_at && (
             <span className="text-2xs text-ink-4 font-mono">
@@ -118,6 +122,7 @@ function AlertCard({ alert: a, onDelete }) {
         {a.message && <p className="text-xs text-ink-2">{a.message}</p>}
         <p className="text-2xs text-ink-5 font-mono mt-1">
           Created {new Date(a.created_at).toLocaleDateString()}
+          {' · '}Last evaluated: {a.last_evaluated_at ? new Date(a.last_evaluated_at).toLocaleString() : 'No successful check recorded'}
         </p>
       </div>
       <IconButton icon={Trash2} label="Delete alert" variant="danger" size="sm" onClick={onDelete} />
@@ -137,7 +142,7 @@ function CreateModal({ onClose, onCreate }) {
   const thresholdLabel =
     alertType === 'volume' ? 'Volume threshold' :
     alertType === 'pct_change' ? 'Change % threshold' :
-    'Price threshold ($)'
+    `Price threshold (${currencySymbolOf(symbol)})`
 
   async function submit(e) {
     e.preventDefault()
@@ -147,7 +152,7 @@ function CreateModal({ onClose, onCreate }) {
         symbol: symbol.toUpperCase(),
         alert_type: alertType,
         condition,
-        threshold: parseFloat(threshold),
+        threshold,
         message: message || null,
       })
     } catch (e2) { setErr(e2.message) }
@@ -179,19 +184,19 @@ function CreateModal({ onClose, onCreate }) {
           <Select value={alertType} onChange={(e) => setAlertType(e.target.value)}>
             <option value="price">Price</option>
             <option value="volume">Volume</option>
-            <option value="pct_change">% Change (intraday)</option>
+            <option value="pct_change">% Change from open</option>
           </Select>
         </FormField>
 
         <div className="grid grid-cols-2 gap-3">
           <FormField label="Condition">
             <Select value={condition} onChange={(e) => setCondition(e.target.value)}>
-              <option value="above">↑ Above</option>
-              <option value="below">↓ Below</option>
+              <option value="above">At or above</option>
+              <option value="below">At or below</option>
             </Select>
           </FormField>
           <FormField label={thresholdLabel}>
-            <Input mono type="number" step="any" min="0" value={threshold}
+            <Input mono type="number" step="0.00000001" min={alertType === 'pct_change' ? '-99.99999999' : '0.00000001'} value={threshold}
               onChange={(e) => setThreshold(e.target.value)} required />
           </FormField>
         </div>

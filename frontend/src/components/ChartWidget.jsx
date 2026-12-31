@@ -18,6 +18,7 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { chartBars } from '../lib/researchDates'
 import { activeCurrency } from './ui/format'
 
 // ─── Candle size definitions ──────────────────────────────────────────────────
@@ -316,6 +317,7 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
   const [activeIndicators,  setActiveIndicators]   = useState(new Set())
   const [loading,           setLoading]            = useState(false)
   const [crosshairData,     setCrosshairData]      = useState(null)
+  const [coverage, setCoverage] = useState('')
   const [showTypeMenu,      setShowTypeMenu]        = useState(false)
   const [showIndicators,    setShowIndicators]      = useState(false)
   const [showSettings,      setShowSettings]        = useState(false)
@@ -600,6 +602,14 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
     const reqId = ++loadReq.current
     const stale = () => reqId !== loadReq.current
     setLoading(true)
+    setCoverage('')
+    setCrosshairData(null)
+    lastBars.current = []
+    lastCandles.current = []
+    Object.keys(overlayRefs.current).forEach(removeOverlay)
+    for (const series of [mainSeriesRef, volSeriesRef, rsiLineRef, rsiObRef, rsiOsRef, macdLineRef, macdSignalRef, macdHistRef]) {
+      series.current?.setData([])
+    }
     try {
       let resp = await api.getOhlcv(sym, days, dbTf)
       if (stale()) return
@@ -613,30 +623,23 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
         bars = (resp?.bars ?? []).sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0))
       }
 
-      if (!bars.length) return
-
-      const candles = bars.map(b => {
-        let time = b.t
-        if (typeof time === 'number' && time > 1e10) time = Math.floor(time / 1000)
-        if (typeof time === 'string' && time.length > 10) {
-          // intraday: ISO datetime → unix seconds; daily: YYYY-MM-DD
-          time = isIntraday
-            ? Math.floor(new Date(time).getTime() / 1000)
-            : time.slice(0, 10)
-        }
-        return { time, open: +b.o, high: +b.h, low: +b.l, close: +b.c }
-      })
+      const clean = chartBars(bars, sym, isIntraday)
+      bars = clean.bars
+      if (!bars.length) { setCoverage('No usable bars'); return }
+      const candles = bars.map(bar => ({ time: bar.t, open: +bar.o, high: +bar.h, low: +bar.l, close: +bar.c }))
+      const source = /\.(NS|BO)$/i.test(sym) ? 'Yahoo Finance, auto-adjust off' : 'Alpaca IEX, raw'
+      setCoverage(`${source} · ${bars.length} bars · ${clean.skipped} skipped · ${isIntraday ? 'Intraday gaps unchecked' : `${clean.gaps} gaps over 3 days (may include holidays)`}`)
 
       lastCandles.current = candles
       lastBars.current    = bars.map((b, i) => ({ ...b, t: candles[i].time }))
 
       applyData(candles, indicatorsSet)
     } catch (err) {
-      if (!stale()) console.error('ChartWidget loadData error:', err)
+      if (!stale()) setCoverage('Chart history unavailable')
     } finally {
       if (!stale()) setLoading(false)
     }
-  }, [applyData])
+  }, [applyData, removeOverlay])
 
   // ── Effect: symbol / candle size / range change ──────────────────────────
   useEffect(() => {
@@ -828,16 +831,8 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
       let bars = (resp?.bars ?? []).sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0))
       if (!bars.length) return
 
-      const compareBars = bars.map(b => {
-        let time = b.t
-        if (typeof time === 'number' && time > 1e10) time = Math.floor(time / 1000)
-        if (typeof time === 'string' && time.length > 10) {
-          time = cs.intraday
-            ? Math.floor(new Date(time).getTime() / 1000)
-            : time.slice(0, 10)
-        }
-        return { time, close: +b.c }
-      })
+      const compareBars = chartBars(bars, sym, cs.intraday).bars.map(bar => ({ time: bar.t, close: +bar.c }))
+      if (!compareBars.length) return
 
       // Remove old compare series
       if (compareSeriesRef.current) {
@@ -1111,6 +1106,7 @@ export default function ChartWidget({ symbol, height = 420, compact = false }) {
         )}
       </div>
 
+      {coverage && <div className="px-3 py-1 text-2xs text-ink-4" role="status">{coverage}</div>}
       {/* ── Candle size bar ── */}
       <div className="flex items-center border-b border-surf-2 bg-surf-1/20">
         <div className="flex-1 overflow-x-auto">

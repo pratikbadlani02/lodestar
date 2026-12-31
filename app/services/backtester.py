@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from app.services.backtest_metrics import settle_curve
+from app.services.backtest_metrics import settle_curve, trade_return_pct
 
 from app.core.logging import get_logger
 from app.core.models import OrderSide
@@ -193,7 +193,7 @@ class BacktestEngine:
                 "exit_price": Decimal(str(round(fill_price, 4))),
                 "qty": Decimal(str(position_qty)),
                 "pnl": Decimal(str(round(pnl, 2))),
-                "pnl_pct": Decimal(str(round((fill_price / position_entry_price - 1.0) * 100, 4))),
+                "pnl_pct": trade_return_pct(pnl, position_entry_price * position_qty),
                 "reason": reason,
             })
             position_qty = 0.0

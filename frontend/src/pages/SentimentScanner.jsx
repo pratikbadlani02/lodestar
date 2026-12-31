@@ -141,6 +141,10 @@ export default function SentimentScanner() {
 
       {err && <Alert variant="error" className="mb-3" onDismiss={() => setErr('')}>{err}</Alert>}
       {data?.status === 'error' && <Alert variant="error" className="mb-3">Scan failed: {data.error}</Alert>}
+      {data?.status === 'ready' && <div className="text-xs text-ink-3 mb-3 space-y-1">
+        <p>{data.label} · {data.universe_size} in universe · {data.shortlisted ?? 'Unknown'} shortlisted · {picks.length} ranked</p>
+        {!!picks.length && <p>Missing inputs among ranked names: {SIGNALS.map(signal => `${signal.label} ${picks.filter(pick => pick.signals?.[signal.key] == null).length}`).join(' · ')}</p>}
+      </div>}
 
       {scanning && !err && (
         <Card>
@@ -233,7 +237,7 @@ export default function SentimentScanner() {
 
           <p className="text-2xs text-ink-5 text-center mt-4 leading-relaxed">
             Composite of momentum · news sentiment · earnings track · analyst targets · insider flow.
-            {data?.universe_size > data?.count && <> Scored the {data.count} strongest of {data.universe_size} names by recent price momentum.</>}
+            {data?.universe_size > data?.shortlisted && <> The shortlist uses recent price momentum. Names without a usable score are omitted.</>}
             {genAt && <> Generated {genAt.toLocaleTimeString()}.</>} Educational research, not investment advice.
           </p>
         </>

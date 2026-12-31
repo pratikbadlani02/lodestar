@@ -66,7 +66,7 @@ function ago(iso) {
   return `${Math.round(mins / 1440)} days ago`
 }
 
-export default function SubsectorAiSummary({ slug, name, canRefresh = false }) {
+export default function SubsectorAiSummary({ slug, name, members, canRefresh = false }) {
   const [st, setSt] = useState(null)       // {enabled, status, summary, error}
   const [err, setErr] = useState('')
   const [open, setOpen] = useState(true)
@@ -110,6 +110,8 @@ export default function SubsectorAiSummary({ slug, name, canRefresh = false }) {
   const sum = st?.summary
   const generating = st?.status === 'generating'
   const companies = sum?.companies || []
+  const covered = new Set(companies.map(company => company.symbol))
+  const missing = members?.filter(member => !covered.has(member.symbol)).length ?? Math.max(0, (sum?.total || 0) - companies.length)
   const visible = all ? companies : companies.slice(0, SHOWN)
 
   return (
@@ -118,7 +120,7 @@ export default function SubsectorAiSummary({ slug, name, canRefresh = false }) {
         <button className="flex items-center gap-2 min-w-0 text-left" onClick={() => setOpen((o) => !o)}>
           <Sparkles size={15} className="text-accent shrink-0" />
           <span className="font-display font-semibold text-ink-1 text-sm truncate">AI company snapshot{name ? ` · ${name}` : ''}</span>
-          <Pill variant="neutral">{sum && sum.grounded === false ? 'AI · no live search' : 'AI · Google Search'}</Pill>
+          {sum && <Pill variant={sum.grounded === true && !missing ? 'neutral' : 'warn'}>{sum.grounded === true ? 'Search enabled' : sum.grounded === false ? 'No live search' : 'Search unknown'}{missing ? ` · ${missing} missing` : ''}</Pill>}
           {open ? <ChevronUp size={14} className="text-ink-4" /> : <ChevronDown size={14} className="text-ink-4" />}
         </button>
         {sum && !generating && canRefresh && (
@@ -216,9 +218,9 @@ export default function SubsectorAiSummary({ slug, name, canRefresh = false }) {
               )}
 
               <p className="text-2xs text-ink-5 mt-3 leading-relaxed">
-                AI-generated from our market data and {sum.grounded === false ? 'the model’s own knowledge (live search was unavailable)' : 'Google Search'}{sum.model ? ` (${sum.model})` : ''}
+                AI-generated from our market data · {sum.grounded === true ? 'Google Search enabled' : sum.grounded === false ? 'No live search' : 'Search status unknown'}{sum.model ? ` (${sum.model})` : ''}
                 {sum.generated_at ? `, ${ago(sum.generated_at)}` : ''}
-                {sum.covered && sum.total > sum.covered ? ` · covers the ${sum.covered} largest of ${sum.total} names` : ''}.
+                {missing ? ` · partial coverage: ${missing} names missing` : ''}.
                 It can be wrong or out of date — check the sources. Educational, not investment advice.
               </p>
             </div>

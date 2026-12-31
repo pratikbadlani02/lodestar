@@ -19,7 +19,8 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
 from app.core.logging import get_logger
-from app.core.markets import detect_market
+from app.core.markets import Market, detect_market, meta
+from app.services import india_market
 from app.core.schemas import HealthCheck, MonitorCoverage
 from app.core.models import (
     AccountSnapshot, Backtest, BacktestStatus, BacktestTrade,
@@ -45,7 +46,44 @@ logger = get_logger(__name__)
 
 
 # ─── STRATEGY EXECUTION ─────────────────────────────────────────────────────
+async def completed_signal_bars(frame: pd.DataFrame, timeframe: str, market: str, now: datetime,
+                                sessions: dict | None = None) -> pd.DataFrame:
+    """Only use the most recent completed interval while the market is open."""
+    empty = frame.iloc[:0]
+    if frame.empty or 'time' not in frame:
+        return empty
+    stamps = pd.to_datetime(frame['time'], utc=True, errors='coerce')
+    if stamps.isna().any() or not stamps.is_monotonic_increasing or stamps.duplicated().any():
+        return empty
+    zone = meta(market)['timezone']
+    today = pd.Timestamp(now).tz_convert(zone).date()
+    if timeframe == '1d':
+        cache = sessions if sessions is not None else {}
+        if (market, today) not in cache:
+            previous = today - timedelta(days=1)
+            for _ in range(7):
+                if previous.weekday() < 5 and await is_trading_day(market, previous):
+                    cache[market, today] = previous
+                    break
+                previous -= timedelta(days=1)
+        days = stamps.dt.tz_convert(zone).dt.date
+        completed = days[days < today]
+        if completed.empty or completed.iloc[-1] != cache.get((market, today)):
+            return empty
+        return frame.iloc[:len(completed)]
+    minutes = {'1m': 1, '5m': 5, '15m': 15, '1h': 60}.get(timeframe)
+    if not minutes:
+        return empty
+    interval = timedelta(minutes=minutes)
+    completed = stamps[stamps + interval <= now]
+    if completed.empty or now - completed.iloc[-1] >= 2 * interval or completed.iloc[-1].tz_convert(zone).date() != today:
+        return empty
+    return frame.iloc[:len(completed)]
+
+
 async def run_active_strategies() -> dict:
+    if settings.is_live_trading:
+        return {"status": "paper_only"}
     if not await is_strategies_enabled():
         return {"status": "paused"}
 
@@ -62,6 +100,7 @@ async def run_active_strategies() -> dict:
         # Cache per-market equity + open-state so we hit each broker once.
         _equity_cache: dict[str, Decimal] = {}
         _open_cache: dict[str, bool] = {}
+        previous_sessions = {}
 
         async def _market_equity(mkt: str) -> Decimal | None:
             if mkt in _equity_cache:
@@ -106,13 +145,19 @@ async def run_active_strategies() -> dict:
                 strategy = get_strategy(strat.strategy_type, strat.params)
                 signals_count = 0
                 orders_count = 0
+                skipped = []
 
                 for symbol in strat.symbols:
+                    if detect_market(symbol).value != strat_market:
+                        skipped.append(symbol)
+                        continue
                     df = await get_bars_df(
                         db, symbol=symbol, timeframe=strat.timeframe,
                         limit=strategy.required_bars + 10,
                     )
+                    df = await completed_signal_bars(df, strat.timeframe, strat_market, datetime.now(timezone.utc), previous_sessions)
                     if len(df) < strategy.required_bars:
+                        skipped.append(symbol)
                         continue
 
                     signal = strategy.generate_signal(symbol, df)
@@ -158,6 +203,8 @@ async def run_active_strategies() -> dict:
                         })
 
                 run.signals_generated = signals_count
+                if skipped:
+                    run.details = {'ineligible_input': skipped}
                 run.orders_submitted = orders_count
                 run.completed_at = datetime.now(timezone.utc)
                 total_signals += signals_count
@@ -356,34 +403,45 @@ async def check_price_alerts() -> dict:
             return {"checked": 0, "triggered": 0}
 
         symbols = list({a.symbol for a in alerts})
-        broker = get_broker()
-        try:
-            snapshots = await broker.get_snapshots(symbols)
-        except AlpacaError as e:
-            logger.error("price_alert_snapshot_failed", error=str(e))
-            return {"checked": len(alerts), "triggered": 0, "error": str(e)}
+        snapshots = {}
+        for market in (Market.US, Market.IN):
+            batch = [symbol for symbol in symbols if detect_market(symbol) == market]
+            if not batch:
+                continue
+            try:
+                source = india_market if market == Market.IN else get_broker()
+                snapshots.update(await source.get_snapshots(batch))
+            except Exception as exc:
+                logger.warning('price_alert_snapshot_failed', market=market.value, error=type(exc).__name__)
 
+        checked = 0
         triggered_count = 0
         now = datetime.now(timezone.utc)
         for alert in alerts:
             snap = snapshots.get(alert.symbol)
             if not snap:
                 continue
-            latest_trade = snap.get("latestTrade") or {}
-            price = latest_trade.get("p")
-            if price is None:
+            daily_bar = snap.get('dailyBar') or {}
+            price = (snap.get('latestTrade') or {}).get('p')
+            try:
+                if alert.alert_type == 'volume':
+                    compare_val = Decimal(str(daily_bar.get('v')))
+                    if not compare_val.is_finite() or compare_val < 0:
+                        continue
+                else:
+                    price = Decimal(str(price))
+                    if not price.is_finite() or price <= 0:
+                        continue
+                    compare_val = price
+                    if alert.alert_type == 'pct_change':
+                        open_price = Decimal(str(daily_bar.get('o')))
+                        if not open_price.is_finite() or open_price <= 0:
+                            continue
+                        compare_val = (price - open_price) / open_price * 100
+            except ArithmeticError:
                 continue
-
-            price = Decimal(str(price))
-            if alert.alert_type == "volume":
-                daily_bar = snap.get("dailyBar") or {}
-                compare_val = Decimal(str(daily_bar.get("v", 0)))
-            elif alert.alert_type == "pct_change":
-                daily_bar = snap.get("dailyBar") or {}
-                open_price = Decimal(str(daily_bar.get("o", 0)))
-                compare_val = (price - open_price) / open_price * 100 if open_price else Decimal("0")
-            else:
-                compare_val = price
+            checked += 1
+            alert.last_evaluated_at = now
 
             fired = (
                 (alert.condition == "above" and compare_val >= alert.threshold)
@@ -393,22 +451,21 @@ async def check_price_alerts() -> dict:
                 alert.triggered = True
                 alert.triggered_at = now
                 triggered_count += 1
-                msg = alert.message or f"{alert.symbol} hit {alert.condition} {alert.threshold}"
+                msg = alert.message or f"{alert.symbol} {alert.alert_type} {compare_val} reached {alert.condition} {alert.threshold}"
+                observation = {
+                    'symbol': alert.symbol, 'condition': alert.condition, 'alert_type': alert.alert_type,
+                    'threshold': str(alert.threshold), 'observed': str(compare_val),
+                    'price': str(price) if price is not None else None,
+                }
                 await emit_alert(
                     db, severity="info", category="order",
                     title=f"Price Alert: {alert.symbol}", message=msg,
-                    metadata={
-                        "symbol": alert.symbol, "condition": alert.condition,
-                        "threshold": str(alert.threshold), "price": str(price),
-                    },
+                    metadata=observation,
                 )
-                await ws_emit("price_alert_triggered", {
-                    "symbol": alert.symbol, "condition": alert.condition,
-                    "threshold": str(alert.threshold), "price": str(price),
-                })
+                await ws_emit("price_alert_triggered", observation)
 
         await db.commit()
-        return {"checked": len(alerts), "triggered": triggered_count}
+        return {"checked": checked, "triggered": triggered_count}
 
 
 # ─── BACKTEST (on-demand, long-running) ─────────────────────────────────────

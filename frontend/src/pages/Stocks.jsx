@@ -5,6 +5,7 @@ import {
   BarChart3, Info,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { exchangeDay } from '../lib/researchDates'
 import { startPolling } from '../lib/polling'
 import { useSymbol } from '../lib/SymbolContext'
 import { useMarket, marketOf } from '../lib/MarketContext'
@@ -218,8 +219,9 @@ function QuotePanel({ snap }) {
     ? Math.round(((price - low) / (high - low)) * 100) : null
   return (
     <Card>
-      <SectionHeader icon={Activity} title="Real-time Quote" />
+      <SectionHeader icon={Activity} title="Market quote" />
       <div className="p-4 space-y-4">
+        <div className="text-xs text-ink-3">{snap.source} · Bid/ask time: {snap.quoteTime || 'unknown'} · Trade time: {snap.tradeTime || 'unknown'}</div>
         <div className="grid grid-cols-3 gap-2">
           <div className="bg-white/[0.025] border border-up/15 rounded-lg p-2.5">
             <div className="text-2xs uppercase tracking-wider text-ink-4">Bid</div>
@@ -235,7 +237,7 @@ function QuotePanel({ snap }) {
           </div>
         </div>
         <div className="bg-surf-2/40 rounded-lg px-3 py-2">
-          <div className="text-2xs uppercase tracking-wider text-ink-4 mb-1">Today's Candle</div>
+          <div className="text-2xs uppercase tracking-wider text-ink-4 mb-1">Daily session · {snap.session || 'unknown'}</div>
           <StatRow label="Open" value={fmtP(open)} />
           <StatRow label="High" value={fmtP(high)} cls="text-up" />
           <StatRow label="Low" value={fmtP(low)} cls="text-down" />
@@ -338,10 +340,9 @@ function PositionCard({ position, symbol }) {
     )
   }
   const qty = Number(position.qty)
-  const avg = Number(position.avg_entry_price)
-  const last = Number(position.current_price)
-  const pl = Number(position.unrealized_pl)
-  const plPct = Number(position.unrealized_plpc) * 100
+  const avg = position.avg_entry_price == null ? null : Number(position.avg_entry_price)
+  const pl = position.unrealized_pl == null ? null : Number(position.unrealized_pl)
+  const plPct = position.unrealized_plpc == null ? null : Number(position.unrealized_plpc) * 100
   const isLong = (position.side || '').toLowerCase() === 'long' || qty > 0
   return (
     <Card>
@@ -357,17 +358,17 @@ function PositionCard({ position, symbol }) {
           </div>
           <div className="bg-white/[0.025] border border-white/[0.06] rounded-lg p-2.5">
             <div className="text-2xs uppercase tracking-wider text-ink-4">Avg Entry</div>
-            <div className="mt-1 text-sm font-mono tabular text-ink-1 font-semibold">{fmtP(avg)}</div>
+            <div className="mt-1 text-sm font-mono tabular text-ink-1 font-semibold">{avg == null ? '—' : fmtP(avg)}</div>
           </div>
           <div className="bg-white/[0.025] border border-white/[0.06] rounded-lg p-2.5">
             <div className="text-2xs uppercase tracking-wider text-ink-4">Market Value</div>
-            <div className="mt-1 text-sm font-mono tabular text-ink-1 font-semibold">{activeCurrency()}{(qty * last).toFixed(2)}</div>
+            <div className="mt-1 text-sm font-mono tabular text-ink-1 font-semibold">{position.market_value == null ? '—' : `${activeCurrency()}${Number(position.market_value).toFixed(2)}`}</div>
           </div>
           <div className="bg-white/[0.025] border border-white/[0.06] rounded-lg p-2.5">
             <div className="text-2xs uppercase tracking-wider text-ink-4">Unrealized P/L</div>
             <div className="mt-1 flex items-baseline gap-2">
-              <span className={`text-sm font-mono tabular font-bold ${pl >= 0 ? 'text-up' : 'text-down'}`}>{pl >= 0 ? '+' : ''}${Math.abs(pl).toFixed(2)}</span>
-              <PnlCell value={plPct} scale={20} />
+              {pl == null ? '—' : <span className={`text-sm font-mono tabular font-bold ${pl >= 0 ? 'text-up' : 'text-down'}`}>{pl >= 0 ? '+' : '-'}{activeCurrency()}{Math.abs(pl).toFixed(2)}</span>}
+              {plPct != null && <PnlCell value={plPct} scale={20} />}
             </div>
           </div>
         </div>
@@ -413,9 +414,9 @@ function LowerSection({ symbol, news, newsLoading, orders }) {
               <div className="text-xs text-ink-1 leading-snug group-hover:text-accent transition-colors">{a.headline}</div>
               {a.summary && <div className="text-2xs text-ink-3 mt-1 line-clamp-2 leading-relaxed">{a.summary}</div>}
               <div className="flex items-center gap-2 text-2xs text-ink-4 mt-1.5">
-                <span className="font-medium">{a.source}</span>
+                <span className="font-medium">{a.source || 'Publisher unknown'}</span>
                 <span className="text-ink-5">·</span>
-                <span><Clock size={9} className="inline -mt-0.5" /> {fmtAgo(a.published_at)}</span>
+                <span><Clock size={9} className="inline -mt-0.5" /> {a.published_at ? fmtAgo(typeof a.published_at === 'number' ? a.published_at * 1000 : a.published_at) : 'Time unknown'}</span>
               </div>
             </a>
           ))}
@@ -495,17 +496,21 @@ export default function Stocks() {
       const res = await api.getSnapshots(sym)
       if (snapSym.current !== sym) return
       const s = res?.snapshots?.[sym]
-      if (!s) { setSnap(null); return }
+      if (!s) { setSnap({ source: 'Quote unavailable' }); return }
       const price = s.latestTrade?.p ?? s.dailyBar?.c ?? null
       const prevClose = s.prevDailyBar?.c ?? null
       const change = price != null && prevClose ? price - prevClose : null
       const changePct = change != null && prevClose ? (change / prevClose) * 100 : null
       setSnap({
         price, prevClose, change, changePct,
+        source: /\.(NS|BO)$/i.test(sym) ? 'Yahoo Finance' : 'Alpaca IEX',
+        session: exchangeDay(s.dailyBar?.t, sym),
+        tradeTime: s.latestTrade?.t ? new Date(s.latestTrade.t).toLocaleString() : null,
+        quoteTime: s.latestQuote?.t ? new Date(s.latestQuote.t).toLocaleString() : null,
         open: s.dailyBar?.o ?? null, high: s.dailyBar?.h ?? null, low: s.dailyBar?.l ?? null,
         volume: s.dailyBar?.v ?? null, bid: s.latestQuote?.bp ?? null, ask: s.latestQuote?.ap ?? null,
       })
-    } catch {}
+    } catch { if (snapSym.current === sym) setSnap({ source: 'Quote unavailable' }) }
   }, [])
 
   // Snapshot polling

@@ -50,7 +50,7 @@ export default function Login() {
           </div>
           <div>
             <h1 className="font-display text-lg font-semibold text-ink-1 leading-tight">Lodestar</h1>
-            <p className="text-2xs uppercase tracking-[0.16em] text-ink-4 font-medium mt-0.5">Admin Dashboard</p>
+            <p className="text-xs text-ink-3 font-medium mt-0.5">Personal investment research lab</p>
           </div>
         </div>
 
@@ -93,7 +93,7 @@ export default function Login() {
         <p className="text-2xs text-ink-4 text-center mt-6 leading-relaxed">
           Market data is{' '}
           <Link to="/" className="underline hover:text-ink-2">available without sign-in</Link>.
-          Sign in for trading, strategies, and account features.
+          Sign in for watchlists, backtests and strategy comparisons.
         </p>
       </form>
     </div>

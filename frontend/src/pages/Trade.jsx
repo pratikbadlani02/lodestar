@@ -228,7 +228,7 @@ function MarketTicket({ market, isPaper }) {
             onChange={e => setActiveWatchlistId(Number(e.target.value) || e.target.value)}
             className="w-full bg-surf-1 border border-surf-3 rounded px-2 py-1.5 text-xs text-ink-2 focus:outline-none focus:border-up">
             {watchlists.map(w => (
-              <option key={w.id} value={w.id}>{w.name}</option>
+              <option key={w.id} value={w.id}>{w.name} · {w.virtual ? 'Browser' : 'Account'}</option>
             ))}
           </select>
         </div>
@@ -539,18 +539,17 @@ function MarketTicket({ market, isPaper }) {
                   </thead>
                   <tbody className="font-mono">
                     {positions.map(p => {
-                      const pl    = Number(p.unrealized_pl)
-                      const plPct = Number(p.unrealized_plpc) * 100
-                      const up    = pl >= 0
+                      const pl = p.unrealized_pl == null ? null : Number(p.unrealized_pl)
+                      const plPct = p.unrealized_plpc == null ? null : Number(p.unrealized_plpc) * 100
                       return (
                         <tr key={p.symbol} className="border-b border-surf-2/50 hover:bg-surf-1/40 group">
                           <td className="py-1.5 pr-1 font-bold text-ink-2">{p.symbol}</td>
                           <td className="py-1.5 pr-1 text-right text-ink-3">{p.qty}</td>
                           <td className="py-1.5 pr-1 text-right text-ink-3">{fmtPrice(p.avg_entry_price)}</td>
                           <td className="py-1.5 pr-1 text-right text-ink-2">{fmtPrice(p.current_price)}</td>
-                          <td className={`py-1.5 pr-1 text-right ${up ? 'text-up' : 'text-down'}`}>
-                            <div>{up ? '+' : ''}{pl.toFixed(2)}</div>
-                            <div className="text-[9px] opacity-80">{up ? '+' : ''}{plPct.toFixed(2)}%</div>
+                          <td className={`py-1.5 pr-1 text-right ${pl == null ? 'text-ink-4' : pl >= 0 ? 'text-up' : 'text-down'}`}>
+                            <div>{pl == null ? '—' : `${pl >= 0 ? '+' : ''}${pl.toFixed(2)}`}</div>
+                            {plPct != null && <div className="text-[9px] opacity-80">{plPct >= 0 ? '+' : ''}{plPct.toFixed(2)}%</div>}
                           </td>
                           <td className="py-1.5">
                             <button

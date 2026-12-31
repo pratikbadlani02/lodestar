@@ -4,7 +4,7 @@ import { GitCompare, X, Radar, Search } from 'lucide-react'
 import { api } from '../lib/api'
 import { Card, SectionHeader, PageShell, PageHeader } from '../components/ui/primitives'
 import { RadarCompare } from '../components/ui/charts'
-import { searchSymbols, typeLabel } from '../lib/symbolDirectory'
+import { searchSymbols, typeLabel, exchangeLabel } from '../lib/symbolDirectory'
 import { useMarket, marketOf } from '../lib/MarketContext'
 import { COMPARE_DEFAULTS, defaultsFor } from '../lib/marketDefaults'
 
@@ -65,7 +65,7 @@ function AddSymbolSearch({ exclude, disabled, onAdd }) {
             >
               <span className="font-mono font-semibold text-xs text-ink-1 shrink-0 w-16 truncate">{r.s}</span>
               <span className="text-2xs text-ink-3 truncate flex-1">{r.n}</span>
-              <span className="text-[10px] text-ink-5 uppercase tracking-wider shrink-0">{typeLabel(r.t)}</span>
+              <span className="text-[10px] text-ink-4 shrink-0">{typeLabel(r.t)} · {exchangeLabel(r.s)}</span>
             </button>
           ))}
         </div>

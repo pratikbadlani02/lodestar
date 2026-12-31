@@ -17,7 +17,7 @@ from decimal import Decimal
 from typing import Any
 
 import pandas as pd
-from app.services.backtest_metrics import settle_curve
+from app.services.backtest_metrics import settle_curve, trade_return_pct
 
 from app.core.models import OrderSide
 from app.services.costs import CostLedger, CostModel
@@ -129,7 +129,7 @@ class EventBacktestEngine:
                     "entry_time": entry_t.to_pydatetime(), "exit_time": times.iloc[i + 1].to_pydatetime(),
                     "entry_price": Decimal(str(round(entry_px, 4))), "exit_price": Decimal(str(round(fill, 4))),
                     "qty": Decimal(str(qty)), "pnl": Decimal(str(round(pnl, 2))),
-                    "pnl_pct": Decimal(str(round((fill / entry_px - 1) * 100 * (1 if pos_qty > 0 else -1), 4))),
+                    "pnl_pct": trade_return_pct(pnl, entry_px * qty),
                     "reason": f"PEAD {'long beat' if pos_qty > 0 else 'short miss'}",
                 })
                 pos_qty = 0.0; entry_px = 0.0; entry_t = None; exit_i = None; entry_fee = 0.0
@@ -149,7 +149,7 @@ class EventBacktestEngine:
                 "entry_time": entry_t.to_pydatetime(), "exit_time": times.iloc[-1].to_pydatetime(),
                 "entry_price": Decimal(str(round(entry_px, 4))), "exit_price": Decimal(str(round(fill, 4))),
                 "qty": Decimal(str(abs(pos_qty))), "pnl": Decimal(str(round(pnl, 2))),
-                "pnl_pct": Decimal("0"), "reason": "PEAD end-liquidation",
+                "pnl_pct": trade_return_pct(pnl, entry_px * abs(pos_qty)), "reason": "PEAD end-liquidation",
             })
 
         total_return_pct = (cash / self.initial_capital - 1.0) * 100

@@ -60,10 +60,14 @@ export default function Strategies() {
   const [filter, setFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [pendingDelete, setPendingDelete] = useState(null)
+  const [admin, setAdmin] = useState(false)
+  const [pendingActivation, setPendingActivation] = useState(null)
+  const [reviewed, setReviewed] = useState(false)
   const [busyIds, setBusyIds] = useState(new Set())
 
   useEffect(() => {
     useStore.getState().loadStrategies()
+    api.getMe().then(user => setAdmin(user.role === 'admin')).catch(() => setAdmin(false))
     api.listStrategyTypes().then(setAvailable).catch(() => {})
   }, [])
 
@@ -75,11 +79,12 @@ export default function Strategies() {
     })
   }
 
-  async function toggle(s) {
-    const nextStatus = s.status === 'active' ? 'paused' : 'active'
+  async function changeStatus(s, nextStatus) {
+    if (nextStatus === 'active' && !reviewed) return
     setBusy(s.id, true)
     try {
-      await api.updateStrategy(s.id, { status: nextStatus })
+      await api.updateStrategy(s.id, nextStatus === 'active' ? { status: 'active', paper_reviewed: true } : { status: 'paused' })
+      setPendingActivation(null)
       toast.success(`${s.name} ${nextStatus === 'active' ? 'activated' : 'paused'}`)
       useStore.getState().loadStrategies()
     } catch (e) { toast.apiError(e, 'Update failed') }
@@ -107,23 +112,14 @@ export default function Strategies() {
     setShowCreate(true)
   }
 
-  // Bulk actions on the *currently filtered* set
-  async function bulk(action) {
-    const targets = filtered.filter((s) => {
-      if (action === 'activate') return s.status !== 'active'
-      if (action === 'pause')    return s.status === 'active'
-      return false
-    })
-    if (!targets.length) {
-      toast.info(`Nothing to ${action}`)
-      return
-    }
-    const nextStatus = action === 'activate' ? 'active' : 'paused'
+  async function pauseAll() {
+    const targets = strategies.filter(strategy => strategy.status === 'active')
     const results = await Promise.allSettled(
-      targets.map((s) => api.updateStrategy(s.id, { status: nextStatus }))
+      targets.map(strategy => api.updateStrategy(strategy.id, { status: 'paused' }))
     )
     const ok = results.filter((r) => r.status === 'fulfilled').length
-    toast.success(`${ok}/${targets.length} ${nextStatus === 'active' ? 'activated' : 'paused'}`)
+    if (ok === targets.length) toast.success(`${ok} paused`)
+    else toast.error(`Only ${ok} of ${targets.length} confirmed paused`)
     useStore.getState().loadStrategies()
   }
 
@@ -147,13 +143,10 @@ export default function Strategies() {
         icon={Bot}
         title="Strategies"
         subtitle="Strategy exits are monitored by Lodestar, not held at the broker. Checks pause when the service sleeps or is offline."
-        actions={
-          <div className="flex items-center gap-2">
-            {strategies.length > 0 && filter !== 'paused' && filter !== 'disabled' && (
-              <Button variant="ghost" icon={Pause} onClick={() => bulk('pause')}>Pause all</Button>
-            )}
-            {strategies.length > 0 && filter !== 'active' && (
-              <Button variant="ghost" icon={Play} onClick={() => bulk('activate')}>Activate all</Button>
+        actions={admin &&
+          <div className="flex flex-wrap items-center gap-2">
+            {strategies.some(strategy => strategy.status === 'active') && (
+              <Button variant="ghost" icon={Pause} onClick={pauseAll}>Pause all</Button>
             )}
             <Button variant="primary" icon={Plus} onClick={() => { setCreateSeed(null); setShowCreate(true) }}>
               New Strategy
@@ -204,8 +197,8 @@ export default function Strategies() {
             icon={Bot}
             title="No strategies yet"
             body="Create a strategy to define entry/exit rules, symbols, and position sizing. Strategies always start paused so you can review them first."
-            action={() => setShowCreate(true)}
-            actionLabel="New Strategy"
+            action={admin ? () => setShowCreate(true) : undefined}
+            actionLabel={admin ? 'New Strategy' : undefined}
           />
         </Card>
       ) : filtered.length === 0 ? (
@@ -225,7 +218,12 @@ export default function Strategies() {
               key={s.id}
               s={s}
               busy={busyIds.has(s.id)}
-              onToggle={() => toggle(s)}
+              admin={admin}
+              onToggle={() => {
+                if (s.status === 'active') return changeStatus(s, 'paused')
+                setReviewed(false)
+                setPendingActivation(s)
+              }}
               onDuplicate={() => duplicate(s)}
               onDelete={() => setPendingDelete(s)}
               onBacktest={() => navigate(`/backtests?seed=${s.id}`)}
@@ -246,6 +244,23 @@ export default function Strategies() {
           }}
         />
       )}
+
+      {pendingActivation && <Modal icon={Play} title="Review paper activation" size="sm"
+        onClose={() => setPendingActivation(null)}
+        footer={<>
+          <Button variant="ghost" onClick={() => setPendingActivation(null)}>Cancel</Button>
+          <Button variant="primary" disabled={!reviewed || busyIds.has(pendingActivation.id)}
+            onClick={() => changeStatus(pendingActivation, 'active')}>Activate paper strategy</Button>
+        </>}>
+        <div className="space-y-3 text-sm break-words">
+          <strong>{pendingActivation.name}</strong>
+          <p>{pendingActivation.symbols.join(', ')} · {pendingActivation.position_size_pct}% per position · {pendingActivation.timeframe}</p>
+          <ParamsTable params={pendingActivation.params} />
+          <Alert variant="warn">This pauses other active strategies. When controls permit, automated paper orders may start on the next check. Existing orders and holdings remain open.</Alert>
+          <label className="flex items-start gap-2"><input type="checkbox" checked={reviewed} onChange={event => setReviewed(event.target.checked)} />
+            I reviewed costs, holdout results, historical universe membership and possible look-ahead bias.</label>
+        </div>
+      </Modal>}
 
       {pendingDelete && (
         <Modal
@@ -273,7 +288,7 @@ export default function Strategies() {
 }
 
 // ── Strategy card ────────────────────────────────────────────────────
-function StrategyCard({ s, busy, onToggle, onDuplicate, onDelete, onBacktest }) {
+function StrategyCard({ s, admin, busy, onToggle, onDuplicate, onDelete, onBacktest }) {
   const active = s.status === 'active'
   return (
     <Card hover className="p-5 relative">
@@ -300,7 +315,7 @@ function StrategyCard({ s, busy, onToggle, onDuplicate, onDelete, onBacktest }) 
         <ParamsTable params={s.params} />
       </div>
 
-      <div className="flex gap-1.5 pt-3 border-t border-white/[0.06]">
+      {admin && <div className="flex gap-1.5 pt-3 border-t border-white/[0.06]">
         <Button
           variant={active ? 'ghost' : 'up'}
           size="sm"
@@ -309,12 +324,12 @@ function StrategyCard({ s, busy, onToggle, onDuplicate, onDelete, onBacktest }) 
           disabled={busy}
           onClick={onToggle}
         >
-          {active ? 'Pause' : 'Activate'}
+          {active ? 'Pause' : 'Review activation'}
         </Button>
         <IconButton icon={BarChart3} label="Backtest with these params" size="md" onClick={onBacktest} />
         <IconButton icon={Copy}      label="Duplicate" size="md" onClick={onDuplicate} />
         <IconButton icon={Trash2}    label="Delete"    size="md" variant="danger" onClick={onDelete} />
-      </div>
+      </div>}
     </Card>
   )
 }

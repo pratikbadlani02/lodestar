@@ -155,6 +155,12 @@ export function nameFor(ticker) {
 const TYPE_LABEL = { s: 'Stock', e: 'ETF', c: 'Crypto' }
 export function typeLabel(t) { return TYPE_LABEL[t] || '' }
 
+export function exchangeLabel(symbol) {
+  if (/\.NS$/i.test(symbol)) return 'NSE'
+  if (/\.BO$/i.test(symbol)) return 'BSE'
+  return 'Exchange unknown'
+}
+
 // Ranked search over ticker + company name. `boost` (e.g. recents/watchlist)
 // floats already-known symbols to the top. `market` ('us'|'in') scopes the
 // universe to one market (crypto/US are hidden when 'in' is active).

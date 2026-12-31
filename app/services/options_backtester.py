@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import Any
 
 import pandas as pd
-from app.services.backtest_metrics import settle_curve
+from app.services.backtest_metrics import settle_curve, trade_return_pct
 
 from app.core.models import OrderSide
 
@@ -112,7 +112,7 @@ class OptionsBacktestEngine:
                     "entry_time": pos["t0"].to_pydatetime(), "exit_time": times.iloc[i].to_pydatetime(),
                     "entry_price": Decimal(str(round(pos["S0"], 4))), "exit_price": Decimal(str(round(Sx, 4))),
                     "qty": Decimal(str(sh)), "pnl": Decimal(str(round(pnl, 2))),
-                    "pnl_pct": Decimal(str(round(pnl / pos["equity_open"] * 100, 4))) if pos["equity_open"] else Decimal("0"),
+                    "pnl_pct": trade_return_pct(pnl, pos['equity_open']),
                     "reason": pos["label"],
                 })
                 pos = None
@@ -165,7 +165,7 @@ class OptionsBacktestEngine:
                 "entry_time": pos["t0"].to_pydatetime(), "exit_time": times.iloc[-1].to_pydatetime(),
                 "entry_price": Decimal(str(round(pos["S0"], 4))), "exit_price": Decimal(str(round(Sx, 4))),
                 "qty": Decimal(str(pos["shares"])), "pnl": Decimal(str(round(pnl, 2))),
-                "pnl_pct": Decimal("0"), "reason": pos["label"] + " (final)",
+                "pnl_pct": trade_return_pct(pnl, pos['equity_open']), "reason": pos["label"] + " (final)",
             })
 
         return _metrics(self.initial_capital, cash, equity_curve, trades)

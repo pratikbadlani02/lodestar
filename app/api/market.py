@@ -1,4 +1,5 @@
 """Market data routes — OHLCV, news, screener, options, fundamentals, earnings."""
+import math
 import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -177,12 +178,17 @@ async def screener(
     seen: set[str] = set()
     latest: list[OHLCV] = []
     for row in rows:
-        if row.symbol not in seen:
+        if detect_market(row.symbol) == Market.US and row.symbol not in seen:
             seen.add(row.symbol)
             latest.append(row)
 
     matches = []
+    missing = 0
     for bar in latest:
+        if (any(value is None or not math.isfinite(value) or value <= 0 for value in (bar.open, bar.close, bar.high, bar.low))
+                or bar.volume is None or not math.isfinite(bar.volume) or bar.volume < 0):
+            missing += 1
+            continue
         price = float(bar.close)
         volume = float(bar.volume)
         open_price = float(bar.open)
@@ -205,7 +211,10 @@ async def screener(
             })
 
     matches.sort(key=lambda x: abs(x["change_pct"]), reverse=True)
-    return {"count": len(matches), "results": matches}
+    return {
+        "count": len(matches), "results": matches, "universe_size": len(latest),
+        "missing": missing, "universe": "US daily cache (last 72 hours)",
+    }
 
 
 @router.get("/snapshots")

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import json
 from typing import Any
 
@@ -59,6 +60,7 @@ def _quotes_sync(symbols: list[str]) -> dict[str, dict]:
                 continue
             last, prev = lt
             out[sym] = {
+                "session": last.name.date().isoformat(),
                 "price": float(last["Close"]),
                 "prev": float(prev["Close"]),
                 "open": float(last["Open"]),
@@ -97,6 +99,7 @@ def _snapshot_shape(q: dict) -> dict:
         "latestTrade": {"p": q["price"]},
         "minuteBar": {"c": q["price"]},
         "dailyBar": {
+            "t": q.get("session"),
             "o": q["open"], "h": q["high"], "l": q["low"],
             "c": q["price"], "v": q["volume"],
         },
@@ -142,7 +145,15 @@ async def screen(
     """Screen the NSE universe from batch quotes (no DB dependency)."""
     quotes = await _get_quotes(NSE_UNIVERSE)
     matches = []
-    for sym, q in quotes.items():
+    universe = set(NSE_UNIVERSE)
+    missing = 0
+    for sym in universe:
+        q = quotes.get(sym)
+        if (not q or any(q.get(key) is None or not math.isfinite(q[key]) or q[key] <= 0
+                         for key in ('price', 'prev', 'open', 'high', 'low'))
+                or q.get('volume') is None or not math.isfinite(q['volume']) or q['volume'] < 0):
+            missing += 1
+            continue
         price, vol = q["price"], q["volume"]
         change_pct = _pct(q)
         if (min_price <= price <= max_price and vol >= min_volume
@@ -150,10 +161,13 @@ async def screen(
             matches.append({
                 "symbol": sym, "price": price, "open": q["open"],
                 "high": q["high"], "low": q["low"], "volume": vol,
-                "change_pct": round(change_pct, 2), "as_of": None,
+                "change_pct": round(change_pct, 2), "as_of": q.get('session'),
             })
     matches.sort(key=lambda x: abs(x["change_pct"]), reverse=True)
-    return {"count": len(matches), "results": matches}
+    return {
+        "count": len(matches), "results": matches, "universe_size": len(universe),
+        "missing": missing, "universe": "Selected NSE stocks",
+    }
 
 
 # ── News (yfinance per-ticker) ────────────────────────────────────

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { calendarDay } from '../lib/researchDates'
 import { useNavigate } from 'react-router-dom'
 import { Calendar, RefreshCw, Filter as FilterIcon, Layers } from 'lucide-react'
 import { api } from '../lib/api'
@@ -57,7 +58,7 @@ const PRESETS_IN = [
 const fmtDate = (s) => {
   if (!s) return '—'
   try {
-    const d = new Date(s)
+    const d = new Date(`${calendarDay(s)}T00:00:00`)
     return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
   } catch { return s }
 }
@@ -77,7 +78,9 @@ const fmtBig = (v) => {
 function daysFromToday(s) {
   if (!s) return null
   try {
-    const target = new Date(s)
+    const date = calendarDay(s)
+    if (!date) return null
+    const target = new Date(`${date}T00:00:00`)
     target.setHours(0, 0, 0, 0)
     const today = new Date()
     today.setHours(0, 0, 0, 0)
@@ -204,7 +207,7 @@ export default function Earnings() {
   const grouped = useMemo(() => {
     const map = new Map()
     for (const r of filtered) {
-      const key = r.earnings_date ? new Date(r.earnings_date).toISOString().slice(0, 10) : 'TBD'
+      const key = calendarDay(r.earnings_date) || 'TBD'
       if (!map.has(key)) map.set(key, [])
       map.get(key).push(r)
     }
@@ -218,6 +221,7 @@ export default function Earnings() {
         <Calendar size={20} className="text-accent" />
         <div>
           <h1 className="text-xl font-display font-semibold tracking-tight">Earnings Calendar</h1>
+          <p className="text-xs text-ink-3">Expected dates · Issuer confirmation unavailable</p>
           <p className="text-2xs text-ink-4 uppercase tracking-wider">
             {enriched.length} reports across {symbols.split(',').length} symbols
           </p>
@@ -248,7 +252,7 @@ export default function Earnings() {
           className="bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-1.5 text-sm"
         >
           <option value="">— From watchlist —</option>
-          {watchlists.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+          {watchlists.map((w) => <option key={w.id} value={w.id}>{w.name} · {w.virtual ? 'Browser' : 'Account'}</option>)}
         </select>
       </div>
 

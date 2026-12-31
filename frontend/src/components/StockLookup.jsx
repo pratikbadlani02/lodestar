@@ -6,7 +6,7 @@ import { Search, X, Plus, ArrowRight, Sparkles } from 'lucide-react'
 import { api } from '../lib/api'
 import { toast } from '../lib/toast'
 import { cacheDelete } from '../lib/subsectorCache'
-import { searchSymbols } from '../lib/symbolDirectory'
+import { searchSymbols, exchangeLabel } from '../lib/symbolDirectory'
 import { Card, Button, Input, Select, Pill } from './ui/primitives'
 import { StockCardBody, useStockCard } from './StockCard'
 
@@ -114,7 +114,7 @@ export default function StockLookup({ taxonomy, isAdmin, current, onOpen, onAdde
             {results.map((r) => (
               <button key={r.s} onClick={() => pick(r.s)}
                 className="w-full text-left px-3 py-2 flex items-center gap-3 hover:bg-white/[0.05] transition">
-                <span className="font-mono font-semibold text-sm text-ink-1 w-16 shrink-0">{r.s}</span>
+                <span className="font-mono font-semibold text-sm text-ink-1 shrink-0">{r.s}<span className="block text-2xs font-normal text-ink-4">{exchangeLabel(r.s)}</span></span>
                 <span className="text-xs text-ink-3 truncate flex-1">{r.n || 'Look up this ticker'}</span>
                 <span className="text-2xs text-ink-4 truncate max-w-[180px]">
                   {memberOf[r.s]?.length ? memberOf[r.s].map((m) => m.name).slice(0, 2).join(', ') : 'not in any subsector'}
