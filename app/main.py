@@ -13,6 +13,7 @@ from app.api.analytics import router as analytics_router, alerts_router, optimiz
 from app.core.config import settings
 from app.core.db import engine
 from app.core.logging import configure_logging, get_logger
+from app.core.security import install_rate_limits
 from app.scheduler import shutdown as scheduler_shutdown, start as scheduler_start
 from app.services.backup import boot_restore
 from app.services.broker import get_broker
@@ -58,6 +59,9 @@ app.add_middleware(
     allow_origins=settings.cors_origin_list,
     allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
 )
+
+
+install_rate_limits(app)
 
 
 @app.exception_handler(Exception)

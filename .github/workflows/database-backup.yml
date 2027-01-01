@@ -1,0 +1,79 @@
+name: Encrypted database backup
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: vars.ENABLE_DATABASE_BACKUP == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: database-backup
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare backup tools
+        run: |
+          sudo -n apt-get update -qq
+          sudo -n apt-get install -y age
+          pg_dump --version
+          aws --version
+
+      - name: Dump and encrypt
+        env:
+          DATABASE_URL_SYNC: ${{ secrets.BACKUP_DATABASE_URL }}
+          AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+          PGSSLMODE: require
+          PGCONNECT_TIMEOUT: '15'
+        run: |
+          set -euo pipefail
+          : "${DATABASE_URL_SYNC:?Missing BACKUP_DATABASE_URL}"
+          : "${AGE_RECIPIENT:?Missing BACKUP_AGE_RECIPIENT}"
+          umask 077
+          export BACKUP_DIR
+          BACKUP_DIR=$(mktemp -d "$RUNNER_TEMP/lodestar.XXXXXXXX")
+          trap 'rm -rf -- "$BACKUP_DIR"' EXIT
+          bash scripts/backup_db.sh
+          files=("$BACKUP_DIR"/lodestar-*.sql.gz)
+          [[ ${#files[@]} == 1 && -s "${files[0]}" ]]
+          output="${files[0]##*/}.age"
+          age -r "$AGE_RECIPIENT" -o "$RUNNER_TEMP/$output" "${files[0]}"
+          echo "ARCHIVE=$output" >> "$GITHUB_ENV"
+
+      - name: Upload encrypted archive
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.BACKUP_REGION }}
+          BUCKET: ${{ vars.BACKUP_BUCKET }}
+          ENDPOINT: ${{ vars.BACKUP_S3_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          : "${AWS_ACCESS_KEY_ID:?Missing backup access key}"
+          : "${AWS_SECRET_ACCESS_KEY:?Missing backup secret key}"
+          : "${AWS_DEFAULT_REGION:?Missing backup region}"
+          : "${BUCKET:?Missing backup bucket}"
+          if [[ -n "${ENDPOINT:-}" ]]; then
+            [[ "$ENDPOINT" == https://* ]] || exit 1
+            export AWS_ENDPOINT_URL_S3="$ENDPOINT"
+          fi
+          [[ "$ARCHIVE" == lodestar-*.sql.gz.age && -s "$RUNNER_TEMP/$ARCHIVE" ]]
+          aws s3 cp "$RUNNER_TEMP/$ARCHIVE" "s3://$BUCKET/lodestar/$ARCHIVE" --only-show-errors
+
+      - name: Remove runner copy
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP"/lodestar-*.sql.gz.age

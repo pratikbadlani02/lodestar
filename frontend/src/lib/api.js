@@ -1,17 +1,22 @@
 // API client v2 — adds analytics, optimizer, alerts, websocket
-import { loadWatch, persistWatch, loadWatchItems, persistWatchItems } from './marketDefaults'
+import { loadWatch, persistWatch, loadWatchItems, persistWatchItems } from './marketDefaults.js'
+import { reportClientError } from './clientReports.js'
+import { currentMarket } from './marketPreference.js'
 
 const BASE = '/api'
 
 function getToken() { return sessionStorage.getItem('quant_token') }
-export function setToken(t) { t ? sessionStorage.setItem('quant_token', t) : sessionStorage.removeItem('quant_token') }
+export function reportRouteError() { void reportClientError('route', window.location.pathname, null, getToken()) }
+export function setToken(token) {
+  if (token) sessionStorage.setItem('quant_token', token)
+  else {
+    sessionStorage.removeItem('quant_token')
+    window.dispatchEvent(new Event('session:ended'))
+  }
+}
 
-// Active market ('us'|'in') for scoping US-only feeds (movers, snapshots, news,
-// screener, sentiment). Read from the same storage MarketContext writes to, so
-// callers that don't pass an explicit market still get the selected one.
-function mkt(m) {
-  if (m) return m
-  try { return localStorage.getItem('quant_market_v1') || 'us' } catch { return 'us' }
+function mkt(market) {
+  return market || currentMarket()
 }
 
 async function request(method, path, body) {
@@ -25,12 +30,18 @@ async function request(method, path, body) {
     payload = JSON.stringify(body)
   }
 
-  const res = await fetch(`${BASE}${path}`, { method, headers, body: payload })
+  let res
+  try {
+    res = await fetch(`${BASE}${path}`, { method, headers, body: payload })
+  } catch (error) {
+    if (error.name !== 'AbortError') void reportClientError('api', path, null, token)
+    throw error
+  }
   if (res.status === 401) {
     // Only force the user to /login if they had a token (i.e. their session
     // expired mid-use). Anonymous callers hitting a private endpoint should
     // just receive the 401 — pages can decide how to surface it.
-    if (token) {
+    if (token && token === getToken()) {
       setToken(null)
       const here = window.location.pathname + window.location.search
       window.location.href = `/login?from=${encodeURIComponent(here)}`
@@ -38,7 +49,10 @@ async function request(method, path, body) {
     const err = new Error('unauthorized'); err.status = 401; throw err
   }
   if (!res.ok) {
-    let detail; try { detail = await res.json() } catch { detail = await res.text() }
+    if (res.status >= 500) void reportClientError('api', path, res.status, token)
+    const text = await res.text()
+    let detail
+    try { detail = JSON.parse(text) } catch { detail = text || `HTTP ${res.status}` }
     const validation = Array.isArray(detail?.detail) && detail.detail.map(issue => issue.msg).filter(Boolean).join(' ')
     const err = new Error(typeof detail === 'string' ? detail : (validation || detail?.detail?.reason || detail?.detail || `HTTP ${res.status}`))
     err.status = res.status; err.detail = detail; throw err
@@ -70,12 +84,18 @@ export const api = {
     const f = new URLSearchParams(); f.set('username', u); f.set('password', p)
     const r = await fetch(`${BASE}/auth/login`, { method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: f })
+    if (r.status === 429) {
+      const seconds = Number(r.headers.get('Retry-After'))
+      const delay = Number.isInteger(seconds) && seconds > 0 ? `in ${seconds} seconds` : 'later'
+      throw new Error(`Too many login attempts. Try again ${delay}.`)
+    }
     if (!r.ok) throw new Error('Login failed')
     const d = await r.json(); setToken(d.access_token); return d
   },
   logout: () => setToken(null),
 
   health: () => request('GET', '/health'),
+  liveness: () => request('GET', '/health/live'),
   getControl: () => request('GET', '/control/state'),
   kill: (reason) => request('POST', '/control/kill', { reason }),
   resume: () => request('POST', '/control/resume'),
@@ -273,22 +293,41 @@ export const api = {
 }
 
 // ── WebSocket helper ─────────────────────────────────────────────────
-export function connectWebSocket(onMessage) {
+export function connectWebSocket(onMessage, onConnection = () => {}) {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const url = `${proto}//${window.location.host}/api/ws`
-  const ws = new WebSocket(url)
-  ws.onopen = () => console.log('WS connected')
-  ws.onmessage = (ev) => {
-    try { onMessage(JSON.parse(ev.data)) } catch {}
+  let socket, reconnect, ping
+  let stopped = false
+
+  function connect() {
+    socket = new WebSocket(url)
+    socket.addEventListener('open', () => {
+      if (stopped) return
+      onConnection(true)
+      ping = setInterval(() => {
+        if (socket.readyState === WebSocket.OPEN) socket.send('ping')
+      }, 30000)
+    })
+    socket.addEventListener('message', event => {
+      if (stopped) return
+      try { onMessage(JSON.parse(event.data)) } catch {}
+    })
+    socket.addEventListener('close', () => {
+      clearInterval(ping)
+      if (stopped) return
+      onConnection(false)
+      reconnect = setTimeout(connect, 5000)
+    })
   }
-  ws.onclose = () => {
-    console.log('WS closed; reconnecting in 5s')
-    setTimeout(() => connectWebSocket(onMessage), 5000)
+
+  connect()
+  return {
+    close() {
+      stopped = true
+      clearTimeout(reconnect)
+      clearInterval(ping)
+      socket.close()
+      onConnection(false)
+    },
   }
-  // Keepalive ping every 30s
-  const pingInterval = setInterval(() => {
-    if (ws.readyState === WebSocket.OPEN) ws.send('ping')
-  }, 30000)
-  ws.addEventListener('close', () => clearInterval(pingInterval))
-  return ws
 }

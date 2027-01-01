@@ -101,6 +101,7 @@ export default function Layout() {
   const control    = useStore(selectControl)
   const health     = useStore(selectHealth)
   const unackCount = useStore(selectUnackCount)
+  const alertsError = useStore(state => state.alertsError)
   const [collapsed, setCollapsed] = useState(loadCollapsed)
   const [groupCollapsed, setGroupCollapsed] = useState(loadGroupCollapsed)
   const [authed, setAuthed] = useState(hasToken)
@@ -185,7 +186,9 @@ export default function Layout() {
   const isLive       = authed && control?.is_live
   const tradingOn    = authed && control?.trading_enabled
   const strategiesOn = authed && control?.strategies_enabled
-  const badges = { alerts: unackCount }
+  const tradingLabel = !control ? 'UNKNOWN' : tradingOn ? 'ON' : 'OFF'
+  const strategiesLabel = !control ? 'UNKNOWN' : strategiesOn ? 'ON' : 'PAUSE'
+  const badges = { alerts: alertsError ? null : unackCount }
 
   return (
     <div className="flex flex-col h-screen bg-surf-0">
@@ -214,9 +217,9 @@ export default function Layout() {
               <div className="min-w-0 flex-1">
                 <div className="font-display font-semibold text-sm leading-tight text-ink-1">Lodestar</div>
                 <div className={`text-2xs font-mono font-medium tracking-[0.16em] ${
-                  !authed ? 'text-ink-4' : (isLive ? 'text-down' : 'text-up')
+                  !authed ? 'text-ink-4' : !control ? 'text-warn' : (isLive ? 'text-down' : 'text-up')
                 }`}>
-                  {!authed ? 'PUBLIC' : (isLive ? 'LIVE' : 'PAPER')}
+                  {!authed ? 'PUBLIC' : !control ? 'UNKNOWN' : (isLive ? 'LIVE' : 'PAPER')}
                 </div>
               </div>
             )}
@@ -319,16 +322,16 @@ export default function Layout() {
               <div className="grid grid-cols-2 gap-2">
                 <div className="bg-white/[0.025] rounded-lg p-2 border border-white/[0.04]">
                   <div className="text-2xs text-ink-4 mb-1">Trading</div>
-                  <div className={`text-xs font-semibold flex items-center gap-1 ${tradingOn ? 'text-up' : 'text-down'}`}>
-                    <span className={`w-1.5 h-1.5 rounded-full ${tradingOn ? 'bg-up shadow-glow-up' : 'bg-down'} soft-pulse`} />
-                    {tradingOn ? 'ON' : 'OFF'}
+                  <div className={`text-xs font-semibold flex items-center gap-1 ${!control ? 'text-warn' : tradingOn ? 'text-up' : 'text-down'}`}>
+                    <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                    {tradingLabel}
                   </div>
                 </div>
                 <div className="bg-white/[0.025] rounded-lg p-2 border border-white/[0.04]">
                   <div className="text-2xs text-ink-4 mb-1">Strategies</div>
                   <div className={`text-xs font-semibold flex items-center gap-1 ${strategiesOn ? 'text-up' : 'text-warn'}`}>
                     <span className={`w-1.5 h-1.5 rounded-full ${strategiesOn ? 'bg-up' : 'bg-warn'}`} />
-                    {strategiesOn ? 'ON' : 'PAUSE'}
+                    {strategiesLabel}
                   </div>
                 </div>
               </div>
@@ -343,8 +346,8 @@ export default function Layout() {
             </>
           )}
           {authed && collapsed && (
-            <div className="flex flex-col items-center gap-1.5 py-1" title={`Trading ${tradingOn ? 'ON' : 'OFF'} · Strategies ${strategiesOn ? 'ON' : 'OFF'}`}>
-              <span className={`w-2 h-2 rounded-full ${tradingOn ? 'bg-up shadow-glow-up' : 'bg-down'} soft-pulse`} />
+            <div className="flex flex-col items-center gap-1.5 py-1" title={`Trading ${tradingLabel} · Strategies ${strategiesLabel}`}>
+              <span className={`w-2 h-2 rounded-full ${!control ? 'bg-warn' : tradingOn ? 'bg-up shadow-glow-up' : 'bg-down'} soft-pulse`} />
               <span className={`w-2 h-2 rounded-full ${strategiesOn ? 'bg-up' : 'bg-warn'}`} />
             </div>
           )}
@@ -378,7 +381,6 @@ export default function Layout() {
           <div className="bg-down/10 border-b border-down/25 px-3 md:px-4 py-2 text-xs text-down flex items-center gap-2 backdrop-blur-sm">
             <AlertTriangle size={12} className="shrink-0" />
             <span className="font-medium">Trading is HALTED.</span>
-            <span className="text-ink-3 hidden sm:inline">Use Settings → Resume to re-enable.</span>
           </div>
         )}
         <div className="flex-1 overflow-auto">
@@ -388,7 +390,7 @@ export default function Layout() {
         </div>
       </main>
      </div>
-      <StatusBar control={control} health={health} authed={authed} />
+      <StatusBar control={control} authed={authed} />
       {authed && <OrderSlideOver />}
       <CommandPalette authed={authed} />
       <ShortcutHelp />

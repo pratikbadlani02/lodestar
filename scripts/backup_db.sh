@@ -13,8 +13,7 @@
 # Cron example (03:00 daily):
 #   0 3 * * * cd /path/to/lodestar && ./scripts/backup_db.sh
 #
-# Render free Postgres has no managed backups and expires after 90 days, so
-# *some* offsite copy is mandatory if you care about your data.
+# Check the provider's actual expiry date and keep encrypted off-site copies.
 
 set -euo pipefail
 

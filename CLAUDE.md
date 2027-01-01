@@ -272,7 +272,7 @@ users and routes its quotes/overview through `POST /watchlists/adhoc/{quotes,ove
 
 ## State backup & rebuild (`app/services/backup.py`, `app/api/backup.py`, `scripts/restore_state.py`, `REBUILD.md`)
 
-Render's free Postgres expires (~30 days) and has no backups, so the app keeps its own copy: users, strategies, watchlists (+ items),
+Check Render's actual Postgres expiry date. In addition to optional encrypted SQL dumps, the app keeps a selective copy: users, strategies, watchlists (+ items),
 price alerts, the subsector taxonomy with admin edits, AI snapshots and the newest 50 backtests (no trades). It is gzip-compressed and
 encrypted (Fernet, scrypt key from `BACKUP_PASSPHRASE`; the passphrase is optional but the repo is public, so set it) and written as one file
 (`BACKUP_PATH`, `lodestar-state.enc`) on the `BACKUP_BRANCH` (`state-backup`) of `BACKUP_GITHUB_REPO` through the GitHub contents API with

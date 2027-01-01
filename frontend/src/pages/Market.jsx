@@ -8,7 +8,7 @@ import {
 import { api } from '../lib/api'
 import { startPolling } from '../lib/polling'
 import { useSymbol } from '../lib/SymbolContext'
-import { useMarket } from '../lib/MarketContext'
+import { useMarket, useMarketSession } from '../lib/MarketContext'
 import { useSymbolContextMenu } from '../components/ui/ContextMenu'
 import {
   PageShell, PageHeader, Card, SectionHeader, IconButton, Input, Pill, SkeletonRows,
@@ -136,29 +136,6 @@ function fmtAgo(ts) {
   const h = Math.floor(m / 60)
   if (h < 24) return `${h}h ago`
   return `${Math.floor(h / 24)}d ago`
-}
-
-// Market session label — purely client-side, market-aware (US/Eastern, IN/IST).
-function sessionLabel(market = 'us') {
-  if (market === 'in') {
-    const ist = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }))
-    const day = ist.getDay()
-    if (day === 0 || day === 6) return { label: 'Closed (weekend)', variant: 'neutral' }
-    const m = ist.getHours() * 60 + ist.getMinutes()
-    if (m < 9 * 60 + 15) return { label: 'Pre-open', variant: 'warn' }
-    if (m <= 15 * 60 + 30) return { label: 'Open', variant: 'up' }
-    return { label: 'Closed', variant: 'neutral' }
-  }
-  const now = new Date()
-  const est = new Date(now.toLocaleString('en-US', { timeZone: 'America/New_York' }))
-  const day = est.getDay()                  // 0 Sun, 6 Sat
-  if (day === 0 || day === 6) return { label: 'Closed (weekend)', variant: 'neutral' }
-  const minutes = est.getHours() * 60 + est.getMinutes()
-  if (minutes < 4 * 60) return { label: 'Closed', variant: 'neutral' }
-  if (minutes < 9 * 60 + 30) return { label: 'Pre-market', variant: 'warn' }
-  if (minutes < 16 * 60) return { label: 'Open', variant: 'up' }
-  if (minutes < 20 * 60) return { label: 'After hours', variant: 'warn' }
-  return { label: 'Closed', variant: 'neutral' }
 }
 
 // Extract pct change from an Alpaca snapshot
@@ -451,7 +428,7 @@ export default function Market() {
   const [updatedAt, setUpdatedAt]       = useState(null)
   const refreshTimer = useRef(null)
 
-  const session = sessionLabel(market)
+  const session = useMarketSession()
 
   function openSymbol(sym) {
     if (!sym) return
@@ -615,7 +592,7 @@ export default function Market() {
         icon={Newspaper}
         title="Market"
         subtitle={updatedAt ? `Updated ${updatedAt.toLocaleTimeString()} · auto-refresh active` : 'Loading…'}
-        badge={<Pill variant={session.variant} className="uppercase">{session.label}</Pill>}
+        badge={<Pill variant={session.variant} className="uppercase">{session.label} (est.)</Pill>}
         actions={
           <IconButton icon={RefreshCw} label="Refresh all" onClick={loadAll} className={loading ? 'animate-spin' : ''} />
         }

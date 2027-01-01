@@ -16,6 +16,31 @@ from app.services import execution, position_monitor, risk
 from app.services.broker import AlpacaBroker, AlpacaError
 
 
+class LoginLimitTests(unittest.IsolatedAsyncioTestCase):
+    async def test_per_client_budget_is_enforced_before_authentication(self):
+        from fastapi import FastAPI
+        from app.api import auth
+        from app.core.security import install_rate_limits
+
+        app = FastAPI()
+        install_rate_limits(app)
+        self.addCleanup(auth.limiter.reset)
+        app.include_router(auth.router, prefix='/api')
+        db = AsyncMock()
+        db.execute.return_value = SimpleNamespace(scalar_one_or_none=lambda: None)
+        app.dependency_overrides[auth.get_db] = lambda: db
+        with patch.object(auth, 'authenticate_admin', return_value=False):
+            for address, expected in [('192.0.2.1', [401] * 5 + [429]), ('192.0.2.2', [401])]:
+                transport = httpx.ASGITransport(app=app, client=(address, 1234))
+                async with httpx.AsyncClient(transport=transport, base_url='http://fixture') as client:
+                    for code in expected:
+                        response = await client.post('/api/auth/login', data={'username': 'fixture', 'password': 'fixture'})
+                        self.assertEqual(response.status_code, code)
+                        if code == 429:
+                            self.assertTrue(0 < int(response.headers['retry-after']) <= 60)
+        self.assertEqual(db.execute.await_count, 6)
+
+
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         from app.services import backup, control
@@ -119,6 +144,25 @@ class LiquidationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MonitorHealthTests(unittest.IsolatedAsyncioTestCase):
+    async def test_client_errors_require_login_and_only_accept_bounded_metadata(self):
+        from fastapi import FastAPI
+        from app.api import health
+        from app.core.security import get_current_user, install_rate_limits, limiter
+
+        app = FastAPI()
+        install_rate_limits(app)
+        self.addCleanup(limiter.reset)
+        app.include_router(health.router, prefix='/api')
+        path = '/api/health/client-error'
+        report = {'kind': 'api', 'area': 'backtests', 'status': 503}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://fixture') as client:
+            self.assertEqual((await client.post(path, json=report)).status_code, 401)
+            app.dependency_overrides[get_current_user] = lambda: 'fixture'
+            for extra in [{'message': 'unexpected'}, {'area': 'unknown-path'}, {'status': 200}, {'kind': 'route'}]:
+                self.assertEqual((await client.post(path, json=report | extra)).status_code, 422)
+            for body in [report, {'kind': 'route', 'area': 'other', 'status': None}]:
+                self.assertEqual((await client.post(path, json=body)).status_code, 204)
+
     async def test_only_recent_success_counts_as_healthy(self):
         from app import tasks
         from app.api import health

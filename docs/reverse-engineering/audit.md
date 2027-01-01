@@ -24,7 +24,7 @@ The frontend has a **clean security baseline**: no `dangerouslySetInnerHTML`, no
 ### Medium
 
 - **No `React.memo` anywhere** (0 occurrences) against **155 `useEffect`** and **86 `useMemo`** across 60 components (grep counts). Large pages re-render children freely. *Impact:* avoidable re-render cost on the heavy pages. *Fix direction:* memoize row/cell components in the big tables/charts. Start with the hot spots below.
-- **Several pages poll on their own timers** in addition to the global 30s store refresh — e.g. the order ticket polls snapshots every 8s while open ([frontend/src/components/OrderSlideOver.jsx](../../frontend/src/components/OrderSlideOver.jsx#L51-L70)). *Impact:* redundant network + timers if multiple pollers stack. *Fix direction:* consolidate polling through the store/WS where possible.
+- **Updated: polling and connections.** The [store](../../frontend/src/lib/store.js) pauses its periodic refresh in hidden tabs and stops on sign-out. Price Alerts subscribes to the shared socket, the footer reads the shared market account, and the order ticket uses visibility-aware polling. Page-specific quote requests can still overlap.
 
 ### Low
 
@@ -35,17 +35,17 @@ The frontend has a **clean security baseline**: no `dangerouslySetInnerHTML`, no
 
 ### High
 
-- **Zero automated tests** (0 test/spec files, no test runner in `devDependencies` — [frontend/package.json](../../frontend/package.json#L20-L26)). *Impact:* every change is hand-verified; refactors are high-risk. *Fix direction:* add Vitest + Testing Library; cover `api.js` (token/401), the store loaders/`coalesce`, and `RequireAuth` first.
+- **Updated: automated coverage.** Run `npm --prefix frontend test` with Node 24. The [tests](../../frontend/tests) cover research dates and comparisons, client reporting, authentication redirects, concurrent loads, control snapshots, market switches, reconnects and logout. Route guards and full UI flows still need repeatable browser coverage.
 
 ### Medium
 
-- **Store loaders swallow all errors.** Every loader wraps its body in `try { … } catch {}` ([frontend/src/lib/store.js](../../frontend/src/lib/store.js#L60-L96)). *Impact:* backend/network failures are invisible — the UI just shows empty data, indistinguishable from "no data." *Fix direction:* record a per-slice error flag and surface a retry affordance; keep the toast path that already exists for backtests.
-- **No telemetry / error reporting.** `ErrorBoundary` only `console.error`s and has a `// hook into Sentry … later` TODO ([frontend/src/components/ErrorBoundary.jsx](../../frontend/src/components/ErrorBoundary.jsx#L13-L14)). *Impact:* production crashes are unobserved. *Fix direction:* wire an error reporter at that boundary and at the `request()` failure path.
+- **Updated: failed loads.** Orders, alerts, strategies and backtests distinguish outages from empty lists, label previous data and offer retry. Settings treats unverifiable control state as unknown. Account and health snapshots still use null for both initial and unavailable states.
+- **Updated: first-party error reporting.** Signed-in route crashes and shared-client network/5xx failures use the [bounded reporter](../../frontend/src/lib/clientReports.js) and [authenticated log receiver](../../app/api/health.py). No exception text, dynamic identifiers or stack traces are sent. Delivery during outages is best effort.
 - **No linter/formatter config** (no ESLint/Prettier in `devDependencies`). *Impact:* style drift, no automated dead-code/anti-pattern detection. *Fix direction:* add ESLint (react-hooks plugin catches effect-deps bugs, relevant given 155 effects).
 
 ### Low
 
-- **Duplicated market-resolution logic** reads `localStorage['quant_market_v1']` directly in three places instead of one util ([frontend/src/lib/api.js](../../frontend/src/lib/api.js#L10-L13), [frontend/src/lib/store.js](../../frontend/src/lib/store.js#L17-L19), [frontend/src/lib/MarketContext.jsx](../../frontend/src/lib/MarketContext.jsx#L26-L31)). Centralize.
+- **Updated: market selection.** [Market preference](../../frontend/src/lib/marketPreference.js) resolves URL symbols before stored preferences and supplies the initial market to the API, store, formatter and React context. Session clocks show estimated weekday hours, not exchange holiday calendars.
 
 ## What was checked and is clean
 

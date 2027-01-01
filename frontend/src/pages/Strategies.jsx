@@ -11,6 +11,7 @@ import {
   Input, Select, Textarea, FormField, Alert, StatusBadge, SkeletonRows, Pill,
 } from '../components/ui/primitives'
 import EmptyState from '../components/ui/EmptyState'
+import ListLoadError from '../components/ui/ListLoadError'
 
 const STATUS_FILTERS = [
   { id: 'all',      label: 'All' },
@@ -54,6 +55,7 @@ export default function Strategies() {
   const navigate = useNavigate()
   const strategies = useStore(selectStrategies)
   const hasBoot = useStore(selectStrategiesLoaded)
+  const loadFailed = useStore(state => state.strategiesError)
   const [available, setAvailable] = useState([])
   const [showCreate, setShowCreate] = useState(false)
   const [createSeed, setCreateSeed] = useState(null)
@@ -79,8 +81,16 @@ export default function Strategies() {
     })
   }
 
+  useEffect(() => {
+    if (loadFailed) {
+      setPendingActivation(null)
+      setPendingDelete(null)
+      setReviewed(false)
+    }
+  }, [loadFailed])
+
   async function changeStatus(s, nextStatus) {
-    if (nextStatus === 'active' && !reviewed) return
+    if (nextStatus === 'active' && (!reviewed || loadFailed)) return
     setBusy(s.id, true)
     try {
       await api.updateStrategy(s.id, nextStatus === 'active' ? { status: 'active', paper_reviewed: true } : { status: 'paused' })
@@ -146,7 +156,7 @@ export default function Strategies() {
         actions={admin &&
           <div className="flex flex-wrap items-center gap-2">
             {strategies.some(strategy => strategy.status === 'active') && (
-              <Button variant="ghost" icon={Pause} onClick={pauseAll}>Pause all</Button>
+              <Button variant="ghost" icon={Pause} onClick={pauseAll}>{loadFailed ? 'Pause listed strategies' : 'Pause all'}</Button>
             )}
             <Button variant="primary" icon={Plus} onClick={() => { setCreateSeed(null); setShowCreate(true) }}>
               New Strategy
@@ -156,6 +166,7 @@ export default function Strategies() {
       />
 
       <MonitorStatus />
+      {loadFailed && <ListLoadError name="Strategies" stale={strategies.length > 0} retry={useStore.getState().loadStrategies} />}
 
       {/* Filter + search */}
       {strategies.length > 0 && (
@@ -191,7 +202,7 @@ export default function Strategies() {
 
       {!hasBoot ? (
         <Card className="p-6"><SkeletonRows count={4} cols={4} /></Card>
-      ) : strategies.length === 0 ? (
+      ) : strategies.length === 0 ? !loadFailed && (
         <Card>
           <EmptyState
             icon={Bot}
@@ -218,6 +229,7 @@ export default function Strategies() {
               key={s.id}
               s={s}
               busy={busyIds.has(s.id)}
+              stale={loadFailed}
               admin={admin}
               onToggle={() => {
                 if (s.status === 'active') return changeStatus(s, 'paused')
@@ -288,7 +300,7 @@ export default function Strategies() {
 }
 
 // ── Strategy card ────────────────────────────────────────────────────
-function StrategyCard({ s, admin, busy, onToggle, onDuplicate, onDelete, onBacktest }) {
+function StrategyCard({ s, admin, busy, stale, onToggle, onDuplicate, onDelete, onBacktest }) {
   const active = s.status === 'active'
   return (
     <Card hover className="p-5 relative">
@@ -321,14 +333,14 @@ function StrategyCard({ s, admin, busy, onToggle, onDuplicate, onDelete, onBackt
           size="sm"
           className="flex-1"
           icon={active ? Pause : Play}
-          disabled={busy}
+          disabled={busy || (stale && !active)}
           onClick={onToggle}
         >
           {active ? 'Pause' : 'Review activation'}
         </Button>
         <IconButton icon={BarChart3} label="Backtest with these params" size="md" onClick={onBacktest} />
         <IconButton icon={Copy}      label="Duplicate" size="md" onClick={onDuplicate} />
-        <IconButton icon={Trash2}    label="Delete"    size="md" variant="danger" onClick={onDelete} />
+        <IconButton icon={Trash2}    label="Delete"    size="md" variant="danger" disabled={stale || busy} onClick={onDelete} />
       </div>}
     </Card>
   )

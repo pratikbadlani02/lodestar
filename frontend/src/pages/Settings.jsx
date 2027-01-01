@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { ShieldAlert, Pause, Play, AlertOctagon, Settings as SettingsIcon } from 'lucide-react'
 import { api } from '../lib/api'
 import { useStore, selectControl } from '../lib/store'
+import ListLoadError from '../components/ui/ListLoadError'
 import {
   PageShell, PageHeader, Card, Button, Input, Alert, Pill, SkeletonRows,
 } from '../components/ui/primitives'
 
 export default function Settings() {
   const ctrl = useStore(selectControl)
+  const controlError = useStore(state => state.controlError)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
   const [result, setResult] = useState(null)
@@ -50,14 +52,19 @@ export default function Settings() {
         subtitle="Runtime control and safety switches"
       />
 
-      {!ctrl ? (
+      {err && <Alert variant="error">{err}</Alert>}
+      {controlError ? (
+        <div className="space-y-4 max-w-3xl">
+          <ListLoadError name="Trading controls" retry={useStore.getState().loadControl} />
+          {admin && <KillButton disabled={busy} onKill={reason => run(() => api.kill(reason))} />}
+          {result && <LiquidationResult result={result} />}
+        </div>
+      ) : !ctrl ? (
         <Card className="p-5"><SkeletonRows count={3} cols={3} /></Card>
       ) : (
         <div className="space-y-4 max-w-3xl">
           {modeVerified ? <ModeBanner isLive={ctrl.is_live} /> : <Alert variant="warn">Trading mode unavailable.</Alert>}
           {!admin && <p className="text-xs text-ink-3">Read-only controls</p>}
-
-          {err && <Alert variant="error">{err}</Alert>}
 
           <ControlCard
             title="Global Trading"

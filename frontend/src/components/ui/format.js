@@ -1,14 +1,12 @@
 // Centralized number/date formatters used across pages.
+import { currentMarket } from '../../lib/marketPreference.js'
 
 // ── Active currency ───────────────────────────────────────────────
 // The market selector (MarketContext) sets the active currency symbol so that
 // every price rendered via fmtPrice/fmtMoney follows the selected market
 // (₹ for India, $ for US) without each call site needing market context.
-// Initialized from the persisted market so first paint is already correct.
 const _CCY = { us: '$', in: '₹' }
-let _activeCcy = (() => {
-  try { return _CCY[localStorage.getItem('quant_market_v1')] || '$' } catch { return '$' }
-})()
+let _activeCcy = _CCY[currentMarket()]
 
 export function setActiveCurrency(sym) {
   if (sym) _activeCcy = sym

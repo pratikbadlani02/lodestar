@@ -21,9 +21,9 @@ export const RUNGS = [
   { id: 'calls',  n: 3, icon: HeartPulse, title: 'Your first calls',     blurb: 'Make buy / hold / sell decisions on real situations — and feel a drop, safely.' },
   { id: 'rules',  n: 4, icon: Swords,     title: 'Rules beat guessing',  blurb: 'Meet the strategies as characters — each with a superpower and a fatal flaw.' },
   { id: 'test',   n: 5, icon: FlaskConical,title: 'Would it have worked?', blurb: 'Replay a rule across history — then try to break it. Learn to distrust a pretty result.' },
-  { id: 'build',  n: 6, icon: Wand2,      title: 'Build your own',       blurb: 'Describe an idea in plain English and watch it become a real, testable strategy.' },
-  { id: 'fly',    n: 7, icon: Rocket,     title: 'Fly solo',             blurb: 'Training wheels off — step onto the real platform with the words finally making sense.' },
-  { id: 'coach',  n: 8, icon: Target,     title: 'Your first guided trade', blurb: 'Put it all together — read a real stock’s analysis and place a safe practice trade with a safety net.', kind: 'coach' },
+  { id: 'build',  n: 6, icon: Wand2,      title: 'Design a research question', blurb: 'Combine a stock selection idea with a risk rule. Decide what evidence would change your mind.' },
+  { id: 'fly',    n: 7, icon: Rocket,     title: 'Your research checklist', blurb: 'Connect the ideas before evaluating a strategy.' },
+  { id: 'case',   n: 8, icon: Target,     title: 'Case study: the winning backtest', blurb: 'Investigate an impressive result before accepting the claim. No account or orders needed.' },
 ]
 
 // ── Rung 1 · Ground Floor — no numbers, no charts ────────────────────────
@@ -268,18 +268,18 @@ const TEST = [
       { v: 'b', label: '"Does it sound clever when I explain it?"' },
       { v: 'c', label: '"Did someone famous use it?"' },
     ],
-    reveal: 'Replaying a rule across years of real history to see how it would have done is called backtesting — and it\'s this platform\'s superpower. Let\'s run one.',
+    reveal: 'A backtest applies rules to historical data. Its result depends on what was knowable at the time, which investments were included and how costs were modeled. Next is a fictional example.',
   },
   {
     type: 'breakit', icon: TrendingUp,
-    intro: 'We replayed The Sprinter-with-a-Bodyguard on a basket of big tech names over about four years. Here\'s how $100 would have grown — versus just buying the whole market and holding.',
-    base: { label: 'The strategy, on big-tech', pct: 501 },
-    bench: { label: 'Just holding the market', pct: 58 },
+    intro: 'Illustration only, not a historical replay. Imagine a trend rule over four years. All figures are invented cumulative returns before costs. What happens if the author only shows the best basket?',
+    base: { label: 'Trend rule on technology stocks', pct: 45 },
+    bench: { label: 'Broad stock index', pct: 28 },
     variants: [
-      { label: 'Same rule, on boring utility stocks', pct: -58, dead: true },
-      { label: 'Same rule, on cheap “value” stocks', pct: -8, dead: true },
+      { label: 'Same rule on utility stocks', pct: -12 },
+      { label: 'Same rule on value stocks', pct: -8 },
     ],
-    lesson: 'Same exact rule — wildly different results. A backtest is a story about the past on one particular stage. Change the stage (the basket of stocks) and a triumphant strategy can fall apart completely. This one only shines on high-flying, trending names.',
+    lesson: 'The basket changes the conclusion. To isolate the rule, compare it with holding the same basket over the same dates. Include costs and test other periods before drawing a conclusion.',
   },
   {
     type: 'quiz', icon: ShieldAlert, concept: 'Healthy skepticism',
@@ -297,14 +297,15 @@ const TEST = [
 // ── Rung 6 · Build your own — plain-English strategy builder ──────────────
 const BUILD = [
   {
-    type: 'quiz', icon: Wand2, concept: 'Plain English is enough',
-    scene: 'Here\'s the part that feels like magic: you don\'t need formulas or code. You can describe an idea in plain words and the platform turns it into a real, testable strategy.',
-    q: 'Ready to build one in your own words?',
+    type: 'quiz', icon: Wand2, concept: 'A testable rule',
+    scene: 'Two researchers want to test whether recent winners keep outperforming. They need a rule they can both repeat.',
+    q: 'Which instruction can they reproduce from the same price history?',
     choices: [
-      { v: 'a', label: "Yes — let's build a strategy from a sentence", gut: true },
-      { v: 'b', label: 'I assumed this required heavy maths' },
+      { v: 'a', label: 'Choose stocks that look strong.' },
+      { v: 'b', label: 'At month end, rank the same list by trailing six-month return and select the top five.', gut: true },
+      { v: 'c', label: 'Choose the stocks that will do best next month.' },
     ],
-    reveal: 'No maths required. You pick the idea in plain language; the platform handles the rest. Build your sentence on the next step and watch it become a named strategy with a real track record.',
+    reveal: 'The second rule defines when to measure, what to measure and how many to select. The last rule requires future information. A simulation still needs weights, costs and a time for the next possible fill.',
   },
   {
     type: 'builder', icon: Wand2,
@@ -316,46 +317,44 @@ const BUILD = [
         { v: 'index',   text: 'a little of everything' },
       ]},
       { key: 'safe', label: 'and…', options: [
-        { v: 'guard',    text: 'play it safe when the whole market is falling' },
+        { v: 'guard',    text: 'reduce exposure below a market trend threshold' },
         { v: 'allin',    text: 'always stay fully invested' },
         { v: 'diversify',text: 'never let one name get too big' },
       ]},
     ],
     combos: {
-      'sprint|guard':    { name: 'The All-Weather Sprinter', pct: 501, tone: 'up',   note: 'That\'s The Sprinter + The Bodyguard — and it\'s literally the live champion strategy on this platform. You just described a +501% rule in one sentence.' },
-      'sprint|allin':    { name: 'The Pure Sprinter',         pct: 118, tone: 'warn', note: 'Great in good times, but with no Bodyguard it took some brutal crashes along the way. More return, much rougher ride.' },
-      'sprint|diversify':{ name: 'The Spread-Out Sprinter',   pct: 96,  tone: 'up',   note: 'Chases winners but never bets the farm on one. Calmer than the pure version, a bit less explosive.' },
-      'bargain|guard':   { name: 'The Careful Contrarian',    pct: 41,  tone: 'up',   note: 'Buys the beaten-down, but heads for safety in a real storm. Steady rather than spectacular.' },
-      'bargain|allin':   { name: 'The Bold Bargain Hunter',   pct: 22,  tone: 'warn', note: 'Buys fear and never flinches — sometimes catching a falling knife. High conviction, bumpy.' },
-      'bargain|diversify':{name: 'The Patient Value Basket',  pct: 35,  tone: 'up',   note: 'Cheap names, well spread out. The tortoise: slow, steady, hard to blow up.' },
-      'index|guard':     { name: 'The Cautious Index Holder', pct: 49,  tone: 'up',   note: 'Owns the whole market but sidesteps the worst crashes. A very sensible starting point.' },
-      'index|allin':     { name: 'The Simple Index Holder',   pct: 58,  tone: 'up',   note: 'The simplest, most beginner-friendly plan of all: own everything, hold through everything. This is what "the market" returned.' },
-      'index|diversify': { name: 'The Classic Index Holder',  pct: 58,  tone: 'up',   note: 'Owning a little of everything IS diversification — this is the textbook "just buy the index" strategy. Boring, and it works.' },
+      'sprint|guard': { name: 'Momentum with a trend filter', note: 'Compare the same winners with and without the filter. Does it reduce drawdown enough to offset missed rebounds and extra trades?' },
+      'sprint|allin': { name: 'Fully invested momentum', note: 'How much does a sudden reversal cost? Compare worst declines with holding the full basket.' },
+      'sprint|diversify': { name: 'Capped momentum', note: 'Try a fixed maximum weight. Does sector concentration remain even when no single stock dominates?' },
+      'bargain|guard': { name: 'Value with a trend filter', note: 'Use financial reports only after publication. Does waiting for a recovery improve results or miss the rebound?' },
+      'bargain|allin': { name: 'Fully invested value', note: 'Low prices can reflect a deteriorating business. Include failed companies and test the impact of prolonged declines.' },
+      'bargain|diversify': { name: 'Capped value', note: 'Compare capped and uncapped weights. Are all the low valuations concentrated in one industry?' },
+      'index|guard': { name: 'Index with a trend filter', note: 'Compare with uninterrupted index exposure. Account for time in cash and repeated exits in sideways markets.' },
+      'index|allin': { name: 'Index baseline', note: 'Which index matches the investment universe? Include dividends consistently and measure the largest decline.' },
+      'index|diversify': { name: 'Capped index', note: 'Compare the capped basket to the original index. How much extra turnover and cost does rebalancing introduce?' },
     },
-    outro: 'Every sentence became a real strategy with its own personality and track record. That\'s exactly how the pros think — and you can do this for real, with your own ideas, in the platform\'s strategy builder.',
+    outro: 'This is a hypothesis, not a backtest. Specify the universe, dates, exact thresholds, benchmark and costs before testing. No strategy has been created.',
   },
 ]
 
 // ── Rung 7 · Fly solo — graduation + handoff ─────────────────────────────
 const FLY = [
   {
-    type: 'recap', icon: Rocket, title: "You did it. The words make sense now.",
+    type: 'recap', icon: Rocket, title: 'Before you trust a result',
     learned: [
       'A share is owning a real slice of a company — and the crowd sets its price.',
       'Risk and the wobble are real; the hardest skill is not panicking.',
-      'Don\'t put all your eggs in one basket — that\'s an index, and it\'s "the market".',
-      'A chart is just a story; zoom out and don\'t flinch.',
+      'An index measures a selected group. Look at its holdings and weights before assuming diversification.',
+      'A longer chart gives context, not a guarantee of recovery.',
       'Strategies are characters — The Sprinter, Bargain Hunter, Bodyguard — each with a flaw.',
       'A backtest is a question, not a promise. Always ask where it breaks.',
-      'You can describe a real strategy in one plain-English sentence.',
+      'A repeatable rule specifies inputs, timing, weights and costs.',
     ],
     links: [
-      { label: 'Explore live charts', to: '/stocks' },
-      { label: 'Run a real backtest', to: '/backtests' },
-      { label: 'Open the strategy builder', to: '/strategies' },
-      { label: 'Step into the platform', to: '/workspace' },
+      { label: 'Explore charts', to: '/stocks' },
+      { label: 'Backtests', to: '/backtests' },
     ],
-    closing: 'The training wheels are off. The same screens the pros use are now yours — and you\'ve earned the map to read them. Welcome aboard.',
+    closing: 'Next, review a fictional study. Decide whether its evidence supports the headline.',
   },
 ]
 
@@ -367,4 +366,33 @@ export const RUNG_STEPS = {
   test: TEST,
   build: BUILD,
   fly: FLY,
+  case: [
+    { type: 'quiz', icon: Target, concept: 'Survivorship bias',
+      scene: 'A fictional study reports 18% growth last year. It starts with the ten companies that are largest today and looks back five years.',
+      q: 'Which change would make this a fairer test?',
+      choices: [
+        { v: 'a', label: 'Extend the same list back another five years.' },
+        { v: 'b', label: 'Rebuild the eligible list at each test date, including companies that later disappeared.', gut: true },
+        { v: 'c', label: 'Exclude any company with a losing year.' },
+      ],
+      reveal: 'Today’s largest companies are already known survivors. A historical test needs the information available at each decision, including the outcomes of later delistings.' },
+    { type: 'quiz', icon: Target, concept: 'After-cost comparison',
+      scene: 'In the revised one-year simulation, the strategy gained 12% before costs. Trading costs totaled 3% of starting capital. The comparable index fund gained 10% after costs. Both include dividends.',
+      q: 'What happened after costs?',
+      choices: [
+        { v: 'a', label: 'The strategy led by two percentage points.' },
+        { v: 'b', label: 'The two results were equal.' },
+        { v: 'c', label: 'The strategy trailed by one percentage point.', gut: true },
+      ],
+      reveal: 'On 100 units of starting capital, the strategy earned 12 and spent 3. That leaves 109 versus 110. Neither result tells us how deep the losses were along the way.' },
+    { type: 'quiz', icon: Target, concept: 'Untouched holdout',
+      scene: 'The researcher adjusts the rule after seeing that result. One later period has never been examined.',
+      q: 'How should that last period be used?',
+      choices: [
+        { v: 'a', label: 'Freeze the rule and costs, then evaluate them once on the later period.', gut: true },
+        { v: 'b', label: 'Keep tuning on the later period until the rule wins.' },
+        { v: 'c', label: 'Report only the best year from the original study.' },
+      ],
+      reveal: 'Once a result influences a decision it is no longer independent evidence. Keep a record of failed trials too. A single holdout can still be lucky.' },
+  ],
 }

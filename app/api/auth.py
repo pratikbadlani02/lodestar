@@ -1,5 +1,5 @@
 """Auth routes — login and token endpoints."""
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,14 +8,16 @@ from app.core.db import get_db
 from app.core.models import User
 from app.core.schemas import TokenResponse
 from app.core.security import (
-    authenticate_admin, create_access_token, get_current_user, verify_password,
+    authenticate_admin, create_access_token, get_current_user, limiter, verify_password,
 )
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
 
 @router.post("/login", response_model=TokenResponse)
+@limiter.limit('5/minute')
 async def login(
+    request: Request,
     form: OAuth2PasswordRequestForm = Depends(),
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:

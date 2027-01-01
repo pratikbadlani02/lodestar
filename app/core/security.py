@@ -7,15 +7,29 @@ from typing import Annotated
 
 import bcrypt as _bcrypt
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
+from slowapi import Limiter
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 from app.core.config import settings
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+limiter = Limiter(key_func=get_remote_address, storage_uri='memory://')
 
 ALGORITHM = "HS256"
+
+
+def install_rate_limits(app: FastAPI) -> None:
+    app.state.limiter = limiter
+
+    @app.exception_handler(RateLimitExceeded)
+    async def rate_limited(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+        return JSONResponse(status_code=429, headers={'Retry-After': '60'},
+                            content={'detail': 'Too many requests. Try again in one minute.'})
 
 
 def hash_password(password: str) -> str:

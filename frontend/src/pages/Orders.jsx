@@ -10,6 +10,7 @@ import {
   Input, Select, Checkbox, FormField, Alert, StatusBadge, SkeletonRows,
 } from '../components/ui/primitives'
 import EmptyState from '../components/ui/EmptyState'
+import ListLoadError from '../components/ui/ListLoadError'
 
 const uncertain = order => ['awaiting_broker', 'broker_outcome_unknown'].includes(order.reason)
 const canSync = order => marketOf(order.symbol) === 'us' && (
@@ -21,6 +22,7 @@ export default function Orders() {
   // so we never have to poll. Empty initial state shows skeleton via length check.
   const orders = useStore(selectOrders)
   const ordersLoaded = useStore(selectOrdersLoaded)
+  const loadFailed = useStore(state => state.ordersError)
   const [showSubmit, setShowSubmit] = useState(false)
   const [role, setRole] = useState(null)
   const [syncing, setSyncing] = useState(null)
@@ -54,13 +56,14 @@ export default function Orders() {
         title="Orders"
         subtitle={role === 'viewer' ? 'Read-only order activity' : role === 'unavailable' ? 'Account permissions unavailable' : 'Manual and strategy order activity'}
         actions={admin && (
-          <Button variant="primary" icon={Plus} onClick={() => setShowSubmit(true)}>
+          <Button variant="primary" icon={Plus} disabled={loadFailed || !ordersLoaded} onClick={() => setShowSubmit(true)}>
             Manual Order
           </Button>
         )}
       />
 
-      <Card className="overflow-hidden">
+      {loadFailed && <ListLoadError name="Orders" stale={orders.length > 0} retry={useStore.getState().loadOrders} />}
+      {(!loadFailed || orders.length > 0) && <Card className="overflow-hidden">
         {loading ? (
           <div className="p-5"><SkeletonRows count={6} cols={7} /></div>
         ) : orders.length === 0 ? (
@@ -117,7 +120,7 @@ export default function Orders() {
             </table>
           </div>
         )}
-      </Card>
+      </Card>}
 
       {showSubmit && <SubmitModal onClose={() => setShowSubmit(false)} onSubmitted={() => setShowSubmit(false)} />}
     </PageShell>

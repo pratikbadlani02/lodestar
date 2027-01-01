@@ -3,10 +3,9 @@
 This walks you through getting Lodestar live on the public internet
 behind a Render-provided subdomain (e.g. `lodestar-api.onrender.com`).
 
-> ⚠️ This is a brokerage-integrated platform. Anyone who logs in can place
-> trades on your linked Alpaca account. Use a **strong** `ADMIN_PASSWORD`,
-> keep `ALPACA_BASE_URL` on paper, and leave `TRADING_ENABLED=false` until
-> you've verified the deployment end-to-end.
+> Keep this personal research lab in simulation or paper mode. Use a strong
+> `ADMIN_PASSWORD`, keep `ALPACA_BASE_URL` on paper and leave both trading
+> and strategies disabled. Only admins have trading permissions.
 
 ---
 
@@ -26,7 +25,7 @@ Single Docker container runs everything:
 | Component        | Service type           | Plan      | Notes                                 |
 |------------------|------------------------|-----------|---------------------------------------|
 | API + frontend + scheduler | Web Service (Docker) | Free | Sleeps after 15 min idle (see below)  |
-| Postgres         | Managed Database       | Free      | 1 GB, **expires after 90 days**       |
+| Postgres         | Managed Database       | Free      | Check the actual expiry date in Render |
 | Redis            | External (Upstash)     | Free      | Cache + WebSocket pub/sub only        |
 
 ---
@@ -41,7 +40,7 @@ Two options:
 
 1. **External pinger (free)** — Sign up at https://cron-job.org or
    https://uptimerobot.com (both free). Configure a job to hit
-   `https://lodestar-api.onrender.com/api/health` every 10 minutes
+   `https://lodestar-api.onrender.com/api/health/live` every 10 minutes
    during US market hours (13:30–20:00 UTC, Mon–Fri).
 2. **Upgrade to Starter ($7/mo)** — no sleep, no pinger needed.
 
@@ -52,8 +51,8 @@ Two options:
 1. **GitHub account** with this repo pushed up (Render deploys from GitHub).
 2. **Render account** — https://render.com (GitHub login is fine).
 3. **Upstash account** for Redis — https://upstash.com.
-4. **Alpaca paper trading keys** — already in your `.env`; you'll paste them
-   into Render's dashboard, not commit them.
+4. **Alpaca paper credentials** only for explicitly authorized paper connectivity.
+   Use newly issued paper keys in the hosting secret store, never Git or shell history.
 
 ---
 
@@ -115,8 +114,8 @@ in the dashboard, not in the YAML. Open **lodestar-api** → **Environment**:
 | `ADMIN_PASSWORD`       | Run `openssl rand -base64 24` and use the output   |
 | `REDIS_URL`            | `rediss://default:...@...upstash.io:6379`          |
 | `CORS_ORIGINS`         | `https://lodestar-api.onrender.com` (your URL)     |
-| `ALPACA_API_KEY`       | From `.env`                                        |
-| `ALPACA_SECRET_KEY`    | From `.env`                                        |
+| `ALPACA_API_KEY`       | Newly issued paper key, only if authorized         |
+| `ALPACA_SECRET_KEY`    | Matching paper secret, only if authorized          |
 
 Click **Save Changes**. Render auto-redeploys.
 
@@ -126,7 +125,7 @@ Click **Save Changes**. Render auto-redeploys.
 
 Once the deploy finishes (green dot), visit:
 
-- `https://lodestar-api.onrender.com/api/health` → returns `{"status":"ok",...}`
+- `https://lodestar-api.onrender.com/api/health/live` checks liveness without broker access. The full `/api/health` also queries the broker.
 - `https://lodestar-api.onrender.com/api/docs` → FastAPI Swagger UI
 - `https://lodestar-api.onrender.com/` → React dashboard login
 
@@ -144,35 +143,46 @@ etc.). If you don't see those, the scheduler didn't start.
 
 1. Sign up at https://cron-job.org (free, no card).
 2. **Create cronjob**:
-   - URL: `https://lodestar-api.onrender.com/api/health`
+   - URL: `https://lodestar-api.onrender.com/api/health/live`
    - Schedule: `*/10 13-20 * * 1-5` (every 10 min during US market hours, weekdays)
    - Notifications: enable failure notifications so you know if the service dies.
 3. Save.
 
 ---
 
-## Step 7 — Turn on trading
+## Step 7 — Verify controls
 
-Once you've verified manual API calls work end-to-end:
-
-1. In Render dashboard → Environment, flip:
-   - `TRADING_ENABLED=true`
-   - `STRATEGIES_ENABLED=true`
-2. The next strategy tick (within 60s of restart) will run live.
+Keep `TRADING_ENABLED=false` and `STRATEGIES_ENABLED=false`. Verify both runtime
+controls are halted too: Redis can retain their state across restarts. Do not
+activate strategies or send orders to verify deployment.
 
 ---
 
-## Hardening still TODO
+## Hardening checklist
 
-(The "harden after" half of your deploy-first decision.)
-
-- [ ] Rotate `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` — they've been in your
-      local `.env` and shell history; treat them as compromised.
-- [ ] Add login rate-limiting (`slowapi`) on `/api/auth/login`.
-- [ ] Schedule `pg_dump` to S3/B2 (free Postgres has no backups).
-- [ ] Mark the 90-day Postgres expiry on your calendar — when it hits,
-      you'll need to spin up a new free DB and restore.
-- [ ] Consider Cloudflare Access in front for an extra auth layer.
+- [x] SlowAPI limits `/api/auth/login` to five submissions per minute per ASGI client
+   address, including successful logins. Excess requests get HTTP 429 and `Retry-After: 60`.
+   Counters are process-local and reset at restart. Use one worker, configure trusted
+   proxy addresses explicitly and verify the client address seen by the application.
+   Shared addresses share a budget. Use shared counters before adding replicas.
+- [x] Signed-in route crashes and API network/5xx failures emit `client_error` events
+   in application logs. Only category, allowlisted area and HTTP status are logged.
+   The browser coalesces repeats for one minute; the server accepts ten reports per
+   client per minute. This is best effort, not an external outage monitor.
+- [x] Optional daily encrypted PostgreSQL backup workflow implemented. **Not enabled
+   by default.** Configure it and verify a restore using [REBUILD.md](REBUILD.md#scheduled-off-site-backups).
+- [ ] Account owner: revoke previously exposed Alpaca keys in the provider console.
+   Only provision replacements for approved paper use. Update authorized secret stores,
+   remove obsolete copies, verify revocation and review account activity. Never paste keys into chat.
+- [ ] Database owner: confirm the exact expiration date in the hosting dashboard. Run
+   `python scripts/database_expiry.py YYYY-MM-DD` using that date and import the generated
+   `lodestar-database-expiry.ics`. Verify alarms 14, 7 and 1 days ahead; some clients drop
+   imported alarms. Renew or migrate and rehearse a restore before expiry.
+- [x] Cloudflare Access considered: recommended for private deployments with a controlled
+   domain and a restricted origin. Require MFA and allow only approved identities; retain
+   app authentication and roles. Cover API and WebSocket paths, prevent direct access via
+   the provider hostname, and use a service identity for monitoring. Do not enable it until
+   origin restrictions, sign-in, WebSocket reconnects and recovery access are verified.
 
 ---
 

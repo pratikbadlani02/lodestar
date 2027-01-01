@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Bell, Check, AlertTriangle, AlertOctagon, Info } from 'lucide-react'
 import { api } from '../lib/api'
 import { useStore, selectAlerts, selectAlertsLoaded } from '../lib/store'
@@ -6,6 +6,8 @@ import {
   PageShell, PageHeader, Card, Select, IconButton, Pill, SkeletonRows,
 } from '../components/ui/primitives'
 import EmptyState from '../components/ui/EmptyState'
+import ListLoadError from '../components/ui/ListLoadError'
+import { toast } from '../lib/toast'
 
 const SEVERITY_CFG = {
   info:     { Icon: Info,           variant: 'info',  bg: 'bg-info/[0.04]  border-info/20'   },
@@ -16,6 +18,7 @@ const SEVERITY_CFG = {
 export default function Alerts() {
   const allAlerts = useStore(selectAlerts)
   const hasBoot = useStore(selectAlertsLoaded)
+  const loadFailed = useStore(state => state.alertsError)
   const [filter, setFilter] = useState({ unack_only: false, severity: '' })
   const loading = !hasBoot && allAlerts.length === 0
 
@@ -30,8 +33,10 @@ export default function Alerts() {
   }, [allAlerts, filter])
 
   async function ack(id) {
-    await api.ackAlert(id)
-    useStore.getState().loadAlerts()
+    try {
+      await api.ackAlert(id)
+      await useStore.getState().loadAlerts()
+    } catch (error) { toast.apiError(error, 'Could not acknowledge alert') }
   }
 
   return (
@@ -64,19 +69,20 @@ export default function Alerts() {
         }
       />
 
+      {loadFailed && <ListLoadError name="Alerts" stale={allAlerts.length > 0} retry={useStore.getState().loadAlerts} />}
       {loading ? (
         <Card className="p-5"><SkeletonRows count={4} cols={3} /></Card>
-      ) : alerts.length === 0 ? (
+      ) : alerts.length === 0 ? !loadFailed && (
         <Card>
           <EmptyState
             icon={Bell}
-            title="No alerts"
-            body="System events, risk gate rejections, and strategy notifications will appear here."
+            title={allAlerts.length ? 'No matching alerts' : 'No alerts'}
+            body={allAlerts.length ? 'No alerts match the selected filters.' : 'System events, risk gate rejections, and strategy notifications will appear here.'}
           />
         </Card>
       ) : (
         <div className="space-y-2">
-          {alerts.map((a) => <AlertRow key={a.id} alert={a} onAck={() => ack(a.id)} />)}
+          {alerts.map((alert) => <AlertRow key={alert.id} alert={alert} onAck={loadFailed ? null : () => ack(alert.id)} />)}
         </div>
       )}
     </PageShell>
@@ -98,7 +104,7 @@ function AlertRow({ alert, onAck }) {
         <p className="text-2xs text-ink-4 font-mono mt-1.5">{new Date(alert.timestamp).toLocaleString()}</p>
       </div>
       {!alert.acknowledged && (
-        <IconButton icon={Check} label="Acknowledge" variant="ghost" onClick={onAck} />
+        <IconButton icon={Check} label="Acknowledge" variant="ghost" disabled={!onAck} onClick={onAck} />
       )}
     </div>
   )

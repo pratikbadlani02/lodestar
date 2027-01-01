@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ResponsiveContainer, LineChart, Line } from 'recharts'
 import {
   GraduationCap, Lock, Check, CheckCircle2, ArrowRight, RotateCcw,
-  Smartphone, Map, Compass, Sparkles, ExternalLink, Wand2, BookOpen, Layers,
+  Smartphone, Map, Compass, Sparkles, ExternalLink, Wand2, BookOpen, Layers, ArrowLeft, CircleAlert,
 } from 'lucide-react'
-import { PageShell, PageHeader, Card, SectionHeader, Button, Pill, Alert, TabStrip } from '../components/ui/primitives'
+import { PageShell, PageHeader, Card, SectionHeader, Button, Pill, Alert, Modal } from '../components/ui/primitives'
 import { RUNGS, RUNG_STEPS } from '../lib/learnContent'
 import { TOPICS, TOPIC_STEPS } from '../lib/learnTopics'
 import FieldGuide from '../components/FieldGuide'
-import CoachTrade from '../components/CoachTrade'
+import { readProgress, unlockedIndex } from '../lib/learnProgress'
+import LearnLab from '../components/LearnLab'
 
 // ─────────────────────────────────────────────────────────────────────────
 // Learn — a self-paced ladder from "I've never bought a stock" to flying solo.
@@ -23,11 +24,14 @@ import CoachTrade from '../components/CoachTrade'
 const PROGRESS_KEY = 'quant_learn_progress_v2'
 
 function loadProgress() {
-  try { return JSON.parse(localStorage.getItem(PROGRESS_KEY) || 'null') } catch { return null }
+  try { return readProgress(localStorage.getItem(PROGRESS_KEY)) } catch { return null }
 }
 function saveProgress(p) {
-  try { if (p) localStorage.setItem(PROGRESS_KEY, JSON.stringify(p)); else localStorage.removeItem(PROGRESS_KEY) }
-  catch { /* ignore */ }
+  try {
+    if (p) localStorage.setItem(PROGRESS_KEY, JSON.stringify(p))
+    else localStorage.removeItem(PROGRESS_KEY)
+    return true
+  } catch { return false }
 }
 
 const COLOR_HEX = { accent: '#3b82f6', up: '#22c55e', down: '#ef4444', warn: '#f59e0b', info: '#06b6d4' }
@@ -47,20 +51,29 @@ const ALL_QUIZ_BY_CONCEPT = (() => {
 export default function Learn() {
   const navigate = useNavigate()
   const [progress, setProgress] = useState(() => loadProgress())
-  const [view, setView] = useState(progress ? 'ladder' : 'placement') // placement | ladder | player
+  const [view, setView] = useState(progress?.started ? 'ladder' : 'placement')
+  const [confirmReset, setConfirmReset] = useState(false)
+  const [storageFailed, setStorageFailed] = useState(false)
   const [activeRung, setActiveRung] = useState(null)
   const [activeTopic, setActiveTopic] = useState(null)
   const [reviewStep, setReviewStep] = useState(null)
-  const [sp] = useSearchParams()
-  const initTab = sp.get('tab')
-  const [tab, setTab] = useState(initTab === 'guide' ? 'guide' : initTab === 'topics' ? 'topics' : 'journey') // journey | topics | guide
+  const [sp, setSearch] = useSearchParams()
+  const tabs = [['journey', 'Journey', GraduationCap], ['topics', 'Topics', Layers], ['practice', 'Practice', Compass], ['guide', 'Field guide', BookOpen]]
+  const tab = tabs.find(([key]) => key === sp.get('tab'))?.[0] || 'journey'
   const initialTermId = sp.get('term') || null
 
-  useEffect(() => { saveProgress(progress) }, [progress])
+  useEffect(() => { setStorageFailed(!saveProgress(progress)) }, [progress])
 
   // Keep progress in sync across open tabs/windows (no backend needed).
   useEffect(() => {
-    function onStorage(e) { if (e.key === PROGRESS_KEY) setProgress(loadProgress()) }
+    function onStorage(event) {
+      if (event.key !== PROGRESS_KEY && event.key !== null) return
+      const saved = loadProgress()
+      setProgress(saved)
+      if (!saved) {
+        setView('placement'); setActiveTopic(null); setActiveRung(null); setReviewStep(null)
+      }
+    }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
   }, [])
@@ -68,18 +81,10 @@ export default function Learn() {
   const completed = progress?.completed || []
   const steps = progress?.steps || {}     // { rungId: furthest step index reached }
 
-  // ground is always open; each later rung opens once the previous is complete.
-  const unlockedThrough = useMemo(() => {
-    let idx = 0
-    for (let i = 1; i < RUNGS.length; i++) {
-      if (completed.includes(RUNGS[i - 1].id)) idx = i; else break
-    }
-    return idx
-  }, [completed])
+  const unlockedThrough = unlockedIndex(progress)
 
   function begin(level) {
-    const p = { completed: [], steps: {}, placement: level, started: true }
-    setProgress(p)
+    setProgress(previous => ({ ...previous, placement: level, started: true }))
     if (level === 'zero') { setActiveRung('ground'); setView('player') }
     else setView('ladder')
   }
@@ -90,24 +95,25 @@ export default function Learn() {
   }
 
   function setStep(rungId, stepIdx) {
-    setProgress((p) => ({ ...(p || {}), steps: { ...(p?.steps || {}), [rungId]: Math.max(stepIdx, p?.steps?.[rungId] || 0) } }))
+    setProgress(previous => ({ ...previous, steps: { ...previous?.steps, [rungId]: stepIdx } }))
   }
 
-  function completeRung(rungId) {
+  function completeRung(rungId, skip = false) {
     setProgress((p) => ({
-      ...(p || { steps: {}, placement: 'some', started: true }),
-      completed: Array.from(new Set([...(p?.completed || []), rungId])),
+      ...p, started: true,
+      completed: skip ? p?.completed || [] : Array.from(new Set([...(p?.completed || []), rungId])),
+      skipped: skip ? Array.from(new Set([...(p?.skipped || []), rungId])) : (p?.skipped || []).filter(id => id !== rungId),
     }))
     setView('ladder')
   }
 
   // Adaptive remediation: remember concepts the learner got wrong (picked a
   // non-intuitive answer) and clear them once they nail it on review.
-  const reviewable = (progress?.stumbles || []).filter((c) => ALL_QUIZ_BY_CONCEPT[c])
+  const reviewable = (progress?.stumbles || []).filter(concept => Object.hasOwn(ALL_QUIZ_BY_CONCEPT, concept))
   function recordAnswer(concept, correct) {
     if (!concept) return
     setProgress((p) => {
-      const base = p || { completed: [], steps: {}, placement: 'browse', started: true }
+      const base = p || {}
       const set = new Set(base.stumbles || [])
       if (correct) set.delete(concept); else set.add(concept)
       return { ...base, stumbles: Array.from(set) }
@@ -118,9 +124,14 @@ export default function Learn() {
     if (s) setReviewStep(s)
   }
 
+  function openTopic(id) {
+    setSearch({ tab: 'topics' })
+    setActiveTopic(id)
+  }
+
   function completeTopic(topicId) {
     setProgress((p) => ({
-      ...(p || { completed: [], steps: {}, placement: 'browse', started: true }),
+      ...p,
       topics: Array.from(new Set([...(p?.topics || []), topicId])),
     }))
     setActiveTopic(null)
@@ -128,10 +139,11 @@ export default function Learn() {
 
   function resetAll() {
     setProgress(null); setView('placement'); setActiveRung(null); setActiveTopic(null)
+    setReviewStep(null); setConfirmReset(false); setSearch({})
   }
 
   const headerBadge = progress
-    ? <Pill variant="accent"><Sparkles size={10} /> {completed.length} / {RUNGS.length} rungs</Pill>
+    ? <Pill variant="accent">{completed.length} / {RUNGS.length} lessons</Pill>
     : null
 
   return (
@@ -139,31 +151,38 @@ export default function Learn() {
       <PageHeader
         icon={GraduationCap}
         title="Learn"
-        subtitle="From “I’ve never bought a stock” to flying solo — one small idea at a time, at your own pace."
+        subtitle="Understand investments, compare risks and put a research claim to the test."
         badge={headerBadge}
-        actions={tab === 'journey' && progress && view !== 'placement'
-          ? <Button variant="ghost" size="sm" icon={RotateCcw} onClick={resetAll}>Start over</Button>
+        actions={progress && !reviewStep
+          ? <Button variant="ghost" size="sm" icon={RotateCcw} onClick={() => setConfirmReset(true)}>Start over</Button>
           : null}
       />
+
+      {confirmReset && <Modal title="Reset Learn progress?" size="sm" onClose={() => setConfirmReset(false)}
+        footer={<><Button onClick={() => setConfirmReset(false)}>Cancel</Button><Button variant="down" onClick={resetAll}>Reset progress</Button></>}>
+        This clears lesson and topic progress and the review list in this browser. It cannot be undone.
+      </Modal>}
+      {storageFailed && <Alert variant="warn">Browser storage unavailable. Progress will only last until you leave Learn.</Alert>}
 
       {reviewStep ? (
         <ReviewPlayer step={reviewStep} onAnswered={recordAnswer} onDone={() => setReviewStep(null)} />
       ) : (
         <>
-          <div className="max-w-3xl mx-auto mb-4">
-            <TabStrip
-              tabs={[['journey', 'Your journey', GraduationCap], ['topics', 'Topics', Layers], ['guide', 'Field guide', BookOpen]]}
-              active={tab}
-              onChange={(t) => { setTab(t); setActiveTopic(null) }}
-            />
-          </div>
+          <nav aria-label="Learn sections" className="max-w-3xl mx-auto mb-5 flex border-b border-white/10">
+            {tabs.map(([key, label, Icon]) => <button key={key} aria-current={tab === key ? 'page' : undefined}
+              className={`flex-1 flex items-center justify-center gap-1.5 text-xs font-medium py-3 border-b-2 ${tab === key ? 'border-accent text-ink-1' : 'border-transparent text-ink-3 hover:text-ink-1'}`}
+              onClick={() => { setSearch(key === 'journey' ? {} : { tab: key }); setActiveTopic(null) }}>
+              <Icon className="hidden sm:block" size={15} />{label}
+            </button>)}
+          </nav>
 
           {tab === 'guide' && <FieldGuide initialTermId={initialTermId} />}
+          {tab === 'practice' && <LearnLab onPractice={openTopic} />}
 
           {tab === 'topics' && !activeTopic && (
             <>
               <div className="max-w-3xl mx-auto"><ReviewPanel concepts={reviewable} onPick={openReview} /></div>
-              <TopicList topics={TOPICS} done={progress?.topics || []} onOpen={setActiveTopic} />
+              <TopicList topics={TOPICS} done={progress?.topics || []} steps={steps} onOpen={setActiveTopic} />
             </>
           )}
 
@@ -171,30 +190,25 @@ export default function Learn() {
             <RungPlayer
               rung={{ title: TOPICS.find((t) => t.id === activeTopic)?.title }}
               steps={TOPIC_STEPS[activeTopic] || []}
-              startAt={0}
-              onStep={() => {}}
+              startAt={progress?.topics?.includes(activeTopic) ? 0 : steps[`topic:${activeTopic}`] || 0}
+              onStep={index => setStep(`topic:${activeTopic}`, index)}
               onAnswered={recordAnswer}
               onComplete={() => completeTopic(activeTopic)}
-              onSkip={() => completeTopic(activeTopic)}
               onBack={() => setActiveTopic(null)}
               onGoPlatform={(to) => navigate(to)}
             />
           )}
 
-          {tab === 'journey' && view === 'placement' && <Placement onPick={begin} />}
+          {tab === 'journey' && view === 'placement' && <Placement onPick={begin} onStocks={() => openTopic('stocks')} />}
 
           {tab === 'journey' && view === 'ladder' && (
             <>
               <div className="max-w-3xl mx-auto"><ReviewPanel concepts={reviewable} onPick={openReview} /></div>
-              <Ladder completed={completed} steps={steps} unlockedThrough={unlockedThrough} onOpen={openRung} />
+              <Ladder completed={completed} skipped={progress?.skipped || []} steps={steps} unlockedThrough={unlockedThrough} onOpen={openRung} storageFailed={storageFailed} />
             </>
           )}
 
-          {tab === 'journey' && view === 'player' && activeRung === 'coach' && (
-            <CoachTrade onComplete={() => completeRung('coach')} onBack={() => setView('ladder')} />
-          )}
-
-          {tab === 'journey' && view === 'player' && activeRung && activeRung !== 'coach' && (
+          {tab === 'journey' && view === 'player' && activeRung && (
             <RungPlayer
               rung={RUNGS.find((r) => r.id === activeRung)}
               steps={RUNG_STEPS[activeRung] || []}
@@ -202,7 +216,8 @@ export default function Learn() {
               onStep={(i) => setStep(activeRung, i)}
               onAnswered={recordAnswer}
               onComplete={() => completeRung(activeRung)}
-              onSkip={() => completeRung(activeRung)}
+              onSkip={completed.includes(activeRung) ? undefined : () => completeRung(activeRung, true)}
+              journey
               onBack={() => setView('ladder')}
               onGoPlatform={(to) => navigate(to)}
             />
@@ -214,26 +229,23 @@ export default function Learn() {
 }
 
 // ── Placement ────────────────────────────────────────────────────────────
-function Placement({ onPick }) {
+function Placement({ onPick, onStocks }) {
   const options = [
     { level: 'zero', icon: Smartphone, title: "I'm brand new", variant: 'primary', cta: 'Start from zero',
       body: "I've never bought a stock and the words are foreign. Start me at the very beginning." },
     { level: 'some', icon: Map, title: 'I know a little', variant: 'ghost', cta: 'Show me the map',
       body: 'I get the basics. Show me the whole map and let me skip anything I already know.' },
-    { level: 'browse', icon: Compass, title: 'Just looking', variant: 'ghost', cta: 'Browse the ladder',
-      body: 'I want to see the journey first before committing to anything.' },
+    { level: 'stocks', icon: Layers, title: 'Stock ownership', variant: 'ghost', cta: 'Explore shares',
+      body: 'Compare share classes, calculate dilution and recognize unrealized losses in five questions.' },
   ]
   return (
     <div className="max-w-3xl mx-auto">
-      <Card className="overflow-hidden mb-4">
-        <div className="p-5 md:p-6">
+        <div className="mb-5">
           <h2 className="font-display text-lg md:text-xl text-ink-1 font-semibold">Where are you starting from?</h2>
           <p className="text-sm text-ink-3 mt-1.5 leading-relaxed">
-            There are no wrong answers here, and nothing real is ever on the line. Pick the rung that feels honest —
-            you can always move faster or slower later.
+            Eight lessons lead from your first share to evaluating a backtest. Individual topics are open in any order.
           </p>
         </div>
-      </Card>
       <div className="grid gap-3 md:grid-cols-3">
         {options.map((o) => (
           <Card key={o.level} hover className="overflow-hidden flex flex-col">
@@ -245,7 +257,7 @@ function Placement({ onPick }) {
               <p className="text-xs text-ink-3 mt-1.5 leading-relaxed">{o.body}</p>
             </div>
             <div className="px-5 pb-5">
-              <Button variant={o.variant} size="sm" icon={ArrowRight} className="w-full" onClick={() => onPick(o.level)}>{o.cta}</Button>
+              <Button variant={o.variant} size="sm" icon={ArrowRight} className="w-full" onClick={o.level === 'stocks' ? onStocks : () => onPick(o.level)}>{o.cta}</Button>
             </div>
           </Card>
         ))}
@@ -255,20 +267,19 @@ function Placement({ onPick }) {
 }
 
 // ── Ladder ───────────────────────────────────────────────────────────────
-function Ladder({ completed, steps, unlockedThrough, onOpen }) {
+function Ladder({ completed, skipped, steps, unlockedThrough, onOpen, storageFailed }) {
   return (
     <div className="max-w-3xl mx-auto space-y-2.5">
-      <Alert variant="info" className="mb-1">
-        Climb at your own pace. A rung unlocks once you finish the one below it — but you can always
-        <span className="text-ink-1 font-medium"> tap “I already know this” inside a rung to skip ahead.</span>
-      </Alert>
+      <div className="flex items-center justify-between text-xs text-ink-3">
+        <span>{completed.length} complete · {skipped.length} skipped</span>{!storageFailed && <span>Saved in this browser</span>}
+      </div>
       {RUNGS.map((r, idx) => {
         const done = completed.includes(r.id)
         const locked = idx > unlockedThrough
         const total = (RUNG_STEPS[r.id] || []).length
         const at = Math.min(steps[r.id] || 0, total)
         const inProgress = !done && at > 0
-        const subtitle = inProgress ? `${at} of ${total} steps explored` : r.blurb
+        const subtitle = inProgress ? `Resume at step ${at + 1} of ${total}` : r.blurb
         return (
           <button key={r.id} onClick={() => onOpen(r, idx)} disabled={locked}
             className={`w-full text-left group ${locked ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
@@ -282,9 +293,10 @@ function Ladder({ completed, steps, unlockedThrough, onOpen }) {
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="text-2xs font-mono text-ink-5">RUNG {r.n}</span>
+                    <span className="text-2xs font-mono text-ink-4">LESSON {r.n}</span>
                     {done && <Pill variant="up">Done</Pill>}
-                    {!done && !locked && idx === unlockedThrough && <Pill variant="accent">You’re here</Pill>}
+                    {skipped.includes(r.id) && <Pill variant="warn">Skipped</Pill>}
+                    {!done && !skipped.includes(r.id) && idx === unlockedThrough && <Pill variant="accent">Up next</Pill>}
                   </div>
                   <div className="font-display font-semibold text-ink-1 leading-tight mt-0.5">{r.title}</div>
                   <div className="text-xs text-ink-3 mt-1 leading-relaxed line-clamp-2">{subtitle}</div>
@@ -341,7 +353,7 @@ function ReviewPlayer({ step, onAnswered, onDone }) {
 }
 
 // ── Topic list (breadth deep-dives) ──────────────────────────────────────
-function TopicList({ topics, done, onOpen }) {
+function TopicList({ topics, done, steps, onOpen }) {
   return (
     <div className="max-w-3xl mx-auto space-y-2.5">
       <Alert variant="info" className="mb-1">
@@ -366,7 +378,7 @@ function TopicList({ topics, done, onOpen }) {
                       {isDone && <Pill variant="up">Done</Pill>}
                     </div>
                     <div className="text-xs text-ink-3 mt-1 leading-relaxed">{t.blurb}</div>
-                    <div className="text-2xs text-ink-5 mt-1.5">{total} quick questions</div>
+                    <div className="text-xs text-ink-4 mt-1.5">{!isDone && steps[`topic:${t.id}`] ? `Resume at question ${steps[`topic:${t.id}`] + 1} of ${total}` : `${total} questions`}</div>
                   </div>
                 </div>
               </Card>
@@ -379,15 +391,15 @@ function TopicList({ topics, done, onOpen }) {
 }
 
 // ── RungPlayer — runs one rung's steps ───────────────────────────────────
-function RungPlayer({ rung, steps, startAt, onStep, onComplete, onSkip, onBack, onGoPlatform, onAnswered }) {
+function RungPlayer({ rung, steps, startAt, onStep, onComplete, onSkip, onBack, onGoPlatform, onAnswered, journey }) {
   const [idx, setIdx] = useState(Math.min(startAt, Math.max(steps.length - 1, 0)))
   const step = steps[idx]
   const isLast = idx === steps.length - 1
 
-  useEffect(() => { onStep(idx) }, [idx]) // eslint-disable-line react-hooks/exhaustive-deps
+  function go(index) { setIdx(index); onStep(index) }
 
   function next() {
-    if (!isLast) setIdx((i) => i + 1)
+    if (!isLast) go(idx + 1)
     else onComplete()
   }
 
@@ -395,15 +407,13 @@ function RungPlayer({ rung, steps, startAt, onStep, onComplete, onSkip, onBack, 
 
   return (
     <div className="max-w-2xl mx-auto">
-      <div className="flex items-center justify-between mb-3">
-        <button onClick={onBack} className="text-2xs text-ink-4 hover:text-ink-2 transition">← Ladder</button>
-        <div className="flex items-center gap-1.5">
-          {steps.map((_, i) => (
-            <span key={i} className={`h-1.5 rounded-full transition-all ${i === idx ? 'w-5 bg-accent' : i < idx ? 'w-1.5 bg-up' : 'w-1.5 bg-white/15'}`} />
-          ))}
-        </div>
-        <button onClick={onSkip} className="text-2xs text-ink-4 hover:text-ink-2 transition">I already know this →</button>
+      <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
+        <Button size="sm" icon={ArrowLeft} onClick={onBack}>{journey ? 'Journey' : 'Topics'}</Button>
+        {idx > 0 && <Button size="sm" onClick={() => go(idx - 1)}>Previous</Button>}
+        {onSkip && <Button size="sm" onClick={onSkip}>Skip lesson</Button>}
       </div>
+      <h2 className="text-base font-semibold text-ink-1 mb-2" aria-live="polite">{rung.title}</h2>
+      <div aria-hidden="true" className="flex gap-1 mb-4">{steps.map((_, index) => <span key={index} className={`flex-1 h-1 rounded-full ${index === idx ? 'bg-accent' : index < idx ? 'bg-up' : 'bg-white/10'}`} />)}</div>
 
       <StepView
         key={idx} step={step} idx={idx} total={steps.length} isLast={isLast}
@@ -431,7 +441,7 @@ function NextBtn({ isLast, onNext, label }) {
   return (
     <div className="flex justify-end mt-4">
       <Button variant="primary" icon={ArrowRight} onClick={onNext}>
-        {label || (isLast ? 'Finish this rung' : 'Next')}
+        {label || (isLast ? 'Finish' : 'Next')}
       </Button>
     </div>
   )
@@ -455,7 +465,7 @@ function MiniChart({ series, height = 140 }) {
           ))}
         </LineChart>
       </ResponsiveContainer>
-      <div className="text-2xs text-ink-5 text-center mt-1">← past · time · now →  (numbers hidden on purpose — read the shape)</div>
+      <div className="text-xs text-ink-3 text-center mt-1">Fictional prices · earliest to latest</div>
     </div>
   )
 }
@@ -463,6 +473,14 @@ function MiniChart({ series, height = 140 }) {
 // ── Quiz / Chart step ────────────────────────────────────────────────────
 function QuizStep({ step, idx, total, isLast, onNext, onAnswered }) {
   const [picked, setPicked] = useState(null)
+  const [choices] = useState(() => {
+    const shuffled = [...step.choices]
+    for (let end = shuffled.length - 1; end > 0; end--) {
+      const swap = Math.floor(Math.random() * (end + 1))
+      ;[shuffled[end], shuffled[swap]] = [shuffled[swap], shuffled[end]]
+    }
+    return shuffled
+  })
   const answered = picked != null
   function choose(c) { setPicked(c); onAnswered?.(step.concept, !!c.gut) }
   return (
@@ -474,7 +492,7 @@ function QuizStep({ step, idx, total, isLast, onNext, onAnswered }) {
         <h3 className="font-display text-base md:text-lg text-ink-1 font-semibold mt-4 leading-snug">{step.q}</h3>
 
         <div className="space-y-2 mt-4">
-          {step.choices.map((c) => {
+          {choices.map((c, index) => {
             const isPicked = picked?.v === c.v
             return (
               <button key={c.v} disabled={answered} onClick={() => choose(c)}
@@ -484,7 +502,7 @@ function QuizStep({ step, idx, total, isLast, onNext, onAnswered }) {
                     : 'bg-white/[0.03] border-white/[0.08] text-ink-2 hover:border-accent/40 hover:bg-white/[0.05] cursor-pointer'}`}>
                 <span className={`shrink-0 w-5 h-5 rounded-full border flex items-center justify-center text-2xs
                   ${isPicked ? 'border-accent text-accent' : 'border-white/20 text-ink-5'}`}>
-                  {isPicked ? <Check size={12} /> : c.v.toUpperCase()}
+                  {answered && c.gut ? <Check size={12} className="text-up" /> : isPicked ? <CircleAlert size={12} className="text-warn" /> : String.fromCharCode(65 + index)}
                 </span>
                 <span className="flex-1">{c.label}</span>
               </button>
@@ -493,13 +511,15 @@ function QuizStep({ step, idx, total, isLast, onNext, onAnswered }) {
         </div>
 
         {answered && (
-          <div className="mt-5">
-            <div className="rounded-lg border border-up/25 bg-up/[0.06] p-4">
+          <div className="mt-5" role="status">
+            <div className={`rounded-lg border p-4 ${picked.gut ? 'border-up/25 bg-up/[0.06]' : 'border-warn/30 bg-warn/[0.06]'}`}>
               <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-                <Pill variant="up"><Check size={10} /> {step.concept}</Pill>
-                {picked?.gut && <span className="text-2xs text-ink-4">— the intuition most people reach for, and it’s right.</span>}
+                <Pill variant={picked.gut ? 'up' : 'warn'}>{picked.gut ? 'Correct' : 'Saved for review'}</Pill>
+                <span className="text-xs text-ink-2">{step.concept}</span>
               </div>
+              {!picked.gut && <p className="text-sm text-ink-1 font-medium mb-2">Best answer: {choices.find(choice => choice.gut).label}</p>}
               <p className="text-sm text-ink-2 leading-relaxed">{step.reveal}</p>
+              {step.source && <a className="mt-3 inline-flex gap-1 items-center text-xs text-accent hover:underline" href={step.source.url} target="_blank" rel="noopener noreferrer">{step.source.label}<ExternalLink size={12} /></a>}
             </div>
             <NextBtn isLast={isLast} onNext={onNext} />
           </div>
@@ -514,7 +534,7 @@ function DecisionStep({ step, idx, total, isLast, onNext }) {
   const [picked, setPicked] = useState(null)
   return (
     <Card className="overflow-hidden">
-      <SectionHeader icon={step.icon} title={`Step ${idx + 1} of ${total} — your call`} />
+      <SectionHeader icon={step.icon} title={`Step ${idx + 1} of ${total} · Fictional scenario`} />
       <div className="p-5 md:p-6">
         <p className="text-sm text-ink-2 leading-relaxed">{step.scene}</p>
         <h3 className="font-display text-base md:text-lg text-ink-1 font-semibold mt-4 leading-snug">{step.q}</h3>
@@ -665,7 +685,7 @@ function ResultBar({ label, pct, tone, dead, big }) {
   const up = pct >= 0
   const color = tone === 'up' ? 'text-up' : tone === 'down' ? 'text-down' : 'text-ink-3'
   const barColor = tone === 'up' ? 'bg-up/40' : tone === 'down' ? 'bg-down/40' : 'bg-white/15'
-  const width = Math.min(100, Math.abs(pct) / 5.5) // 550% → full bar
+  const width = Math.min(100, Math.abs(pct) * 2)
   return (
     <div className={`rounded-lg border px-3.5 py-2.5 ${tone === 'up' ? 'border-up/20 bg-up/[0.04]' : tone === 'down' ? 'border-down/20 bg-down/[0.04]' : 'border-white/[0.06] bg-white/[0.02]'}`}>
       <div className="flex items-center justify-between">
@@ -718,11 +738,9 @@ function BuilderStep({ step, idx, total, isLast, onNext }) {
 
         {combo && (
           <div className="mt-4">
-            <div className={`rounded-lg border p-4 ${combo.tone === 'up' ? 'border-up/25 bg-up/[0.06]' : 'border-warn/25 bg-warn/[0.06]'}`}>
+            <div className="rounded-lg border p-4 border-accent/25 bg-accent/[0.06]">
               <div className="flex items-center gap-2 flex-wrap mb-2">
-                <Pill variant={combo.tone === 'up' ? 'up' : 'warn'}><Wand2 size={10} /> {combo.name}</Pill>
-                <span className="font-mono tabular font-semibold text-lg text-ink-1">{combo.pct >= 0 ? '+' : ''}{combo.pct}%</span>
-                <span className="text-2xs text-ink-4">historical replay</span>
+                <Pill variant="accent"><Wand2 size={10} /> {combo.name}</Pill>
               </div>
               <p className="text-sm text-ink-2 leading-relaxed">{combo.note}</p>
             </div>
@@ -739,7 +757,7 @@ function BuilderStep({ step, idx, total, isLast, onNext }) {
 function RecapStep({ step, onNext, onGoPlatform }) {
   return (
     <Card className="overflow-hidden">
-      <SectionHeader icon={step.icon} title="Graduation" />
+      <SectionHeader icon={step.icon} title="Research checklist" />
       <div className="p-6">
         <h2 className="font-display text-xl md:text-2xl text-ink-1 font-semibold">{step.title}</h2>
         <p className="text-sm text-ink-2 leading-relaxed mt-3">{step.closing}</p>
@@ -753,7 +771,7 @@ function RecapStep({ step, onNext, onGoPlatform }) {
           ))}
         </div>
 
-        <div className="text-2xs uppercase tracking-wider text-ink-4 mt-6 mb-2">Step onto the real platform</div>
+        <div className="text-2xs uppercase tracking-wider text-ink-4 mt-6 mb-2">Research tools</div>
         <div className="grid grid-cols-2 gap-2">
           {step.links.map((l) => (
             <Button key={l.to} variant="ghost" size="sm" icon={ExternalLink} className="justify-start" onClick={() => onGoPlatform(l.to)}>
@@ -762,7 +780,7 @@ function RecapStep({ step, onNext, onGoPlatform }) {
           ))}
         </div>
 
-        <NextBtn isLast={true} onNext={onNext} label="Finish — I’ve graduated 🎓" />
+        <NextBtn isLast={true} onNext={onNext} label="Finish checklist" />
       </div>
     </Card>
   )

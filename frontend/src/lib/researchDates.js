@@ -23,6 +23,28 @@ export function exchangeZone(symbol) {
   return /\.(NS|BO)$/i.test(symbol) ? 'Asia/Kolkata' : 'America/New_York'
 }
 
+const schedules = {
+  us: { zone: 'ET', timeZone: 'America/New_York', pre: '04:00', open: '09:30', close: '16:00', end: '20:00' },
+  in: { zone: 'IST', timeZone: 'Asia/Kolkata', pre: '09:00', open: '09:15', close: '15:30', end: '15:30' },
+}
+
+export function exchangeSession(market, now = new Date()) {
+  const { zone, timeZone, pre, open, close, end } = schedules[market]
+  const clock = new Intl.DateTimeFormat('en-US', {
+    timeZone, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  })
+  const { weekday, hour, minute } = Object.fromEntries(clock.formatToParts(now).map(part => [part.type, part.value]))
+  const time = `${hour}:${minute}`
+  const weekend = weekday === 'Sat' || weekday === 'Sun'
+  if (weekend || time >= end || time < pre) {
+    const nextDay = weekend || (weekday === 'Fri' && time >= end) ? 'Mon ' : time >= end ? 'Tomorrow ' : ''
+    return { state: 'closed', time, zone, next: nextDay + pre, label: 'Closed', variant: 'neutral' }
+  }
+  if (time < open) return { state: 'pre', time, zone, next: open, label: market === 'in' ? 'Pre-open' : 'Pre-market', variant: 'warn' }
+  if (time < close) return { state: 'regular', time, zone, next: close, label: 'Regular', variant: 'up' }
+  return { state: 'post', time, zone, next: end, label: 'After hours', variant: 'warn' }
+}
+
 export function exchangeDay(value, symbol) {
   if (!value) return null
   if (typeof value === 'string' && !/(?:Z|[+-]\d\d:\d\d)$/i.test(value)) return calendarDay(value)

@@ -8,9 +8,10 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { setActiveCurrency } from '../components/ui/format'
-import { symbolFromLocation } from './urlSymbol'
-
-const MARKET_KEY = 'quant_market_v1'
+import { MARKET_KEY, marketOf, currentMarket, selectMarket } from './marketPreference.js'
+import { exchangeSession } from './researchDates'
+import { startPolling } from './polling'
+export { marketOf }
 
 // Mirrors app/core/markets.py so the UI works without a network round-trip.
 export const MARKETS = {
@@ -24,22 +25,6 @@ export const MARKETS = {
   },
 }
 
-function loadMarket() {
-  // A symbol in the URL decides the market (a link to RELIANCE.NS opens in India
-  // mode) — otherwise the first render would use the stored market and
-  // format prices in the wrong currency.
-  const fromUrl = symbolFromLocation()
-  if (fromUrl) {
-    const m = marketOf(fromUrl)
-    try { localStorage.setItem(MARKET_KEY, m) } catch {}
-    return m
-  }
-  try {
-    const v = localStorage.getItem(MARKET_KEY)
-    return v && MARKETS[v] ? v : 'us'
-  } catch { return 'us' }
-}
-
 const MarketContext = createContext({
   market: 'us',
   meta: MARKETS.us,
@@ -47,31 +32,28 @@ const MarketContext = createContext({
 })
 
 export function MarketProvider({ children }) {
-  const [market, setMarketState] = useState(loadMarket)
+  const [market, setMarketState] = useState(currentMarket)
 
-  // Keep the global price-formatter currency in sync with the active market.
-  useEffect(() => { setActiveCurrency(MARKETS[market].symbol) }, [market])
+  useEffect(() => { selectMarket(currentMarket()) }, [])
 
-  const setMarket = useCallback((code) => {
-    if (!MARKETS[code]) return
+  const applyMarket = useCallback((code, persist) => {
+    if (!Object.hasOwn(MARKETS, code)) return
+    selectMarket(code, persist)
     setMarketState(code)
     setActiveCurrency(MARKETS[code].symbol)
-    try { localStorage.setItem(MARKET_KEY, code) } catch {}
     // Let the store re-pull the market-scoped account/positions.
     try { window.dispatchEvent(new CustomEvent('market:change', { detail: code })) } catch {}
   }, [])
+  const setMarket = useCallback(code => applyMarket(code, true), [applyMarket])
 
   // Cross-tab sync
   useEffect(() => {
     function handler(e) {
-      if (e.key === MARKET_KEY && e.newValue && MARKETS[e.newValue]) {
-        setMarketState(e.newValue)
-        window.dispatchEvent(new CustomEvent('market:change', { detail: e.newValue }))
-      }
+      if (e.key === MARKET_KEY && e.newValue) applyMarket(e.newValue, false)
     }
     window.addEventListener('storage', handler)
     return () => window.removeEventListener('storage', handler)
-  }, [])
+  }, [applyMarket])
 
   const value = useMemo(
     () => ({ market, meta: MARKETS[market], setMarket }),
@@ -84,10 +66,11 @@ export function useMarket() {
   return useContext(MarketContext)
 }
 
-// Derive a symbol's market from its suffix (matches the backend).
-export function marketOf(symbol) {
-  const s = String(symbol || '').toUpperCase()
-  return s.endsWith('.NS') || s.endsWith('.BO') ? 'in' : 'us'
+export function useMarketSession() {
+  const { market } = useMarket()
+  const [minute, setMinute] = useState(() => Math.floor(Date.now() / 60000))
+  useEffect(() => startPolling(() => setMinute(Math.floor(Date.now() / 60000)), 1000), [])
+  return exchangeSession(market, new Date(minute * 60000))
 }
 
 export function currencySymbolOf(symbol) {

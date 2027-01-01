@@ -11,6 +11,29 @@ not execution history. For a trading account, prefer a verified full PostgreSQL 
 3. Check order IDs, unresolved dispatches, managed position links and audits against the source. Reconcile activity after the dump against the broker, including fills, cancellations, balances and holdings. Redis controls and simulation state are **not** in PostgreSQL. Verify both controls are off before reconnecting; full SQL recovery preserves saved strategy statuses and bypasses the selective restore halt.
 4. Rehearse with `venv/bin/python -I scripts/check_order_persistence.py` using the [offline prerequisites](docs/webull-architecture.md#repeatable-offline-checks). The script uses only generated data. It does not verify your stored archive.
 
+## Scheduled off-site backups
+
+The [database backup workflow](.github/workflows/database-backup.yml) runs on the default
+branch at 03:17 UTC daily or by manual dispatch. It is independent of the web service.
+Schedules can be delayed or disabled; monitor job failures and the latest object age.
+
+1. Create a private S3 bucket or Backblaze B2 bucket with versioning and a retention policy.
+   Scope the upload identity to writing `lodestar/` only. Keep recovery read access separate.
+2. Generate an `age` identity offline. Store redundant protected copies of the private key
+   separately from GitHub and the bucket. Supply **only the public recipient** to the job.
+3. Restrict the GitHub `database-backup` environment to the protected default branch. Set secrets
+   `BACKUP_DATABASE_URL` (external TLS PostgreSQL URL for a dedicated dump reader with access to all
+   needed tables and sequences), `BACKUP_ACCESS_KEY_ID` and `BACKUP_SECRET_ACCESS_KEY`. Set variables
+   `BACKUP_AGE_RECIPIENT`, `BACKUP_BUCKET` (name only), `BACKUP_REGION` and, for B2, `BACKUP_S3_ENDPOINT`
+   (the provider's HTTPS S3 endpoint). Leave the endpoint unset for AWS. Ensure runner access is allowed
+   and `pg_dump` is at least as new as the server. Never disable TLS in the connection URL.
+4. Set the **repository** variable `ENABLE_DATABASE_BACKUP=true` only when ready. Dispatch once and
+   confirm a new `lodestar/lodestar-*.sql.gz.age` object. No unencrypted dump is uploaded as a CI artifact.
+5. In a private recovery directory, set `umask 077` and decrypt a downloaded copy using
+   `age -d -i "$AGE_IDENTITY_FILE" -o "$ARCHIVE" "$ENCRYPTED_ARCHIVE"` with a new `.sql.gz` output path.
+   Follow the full database recovery steps above on a disposable target. Check freshness, row counts
+   and controls. Remove the plaintext copy securely. Repeat after key or database changes.
+
 ## What is kept, and what is not
 
 Kept (in `lodestar-state.enc` on the `state-backup` branch):

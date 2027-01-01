@@ -2,54 +2,29 @@
 // connection state, account snapshot, API latency, and a ⌘K hint.
 
 import { useEffect, useState } from 'react'
-import { Wifi, WifiOff, Clock, DollarSign, Zap } from 'lucide-react'
+import { Wifi, WifiOff, Clock, Zap } from 'lucide-react'
 import { api } from '../lib/api'
-import { fmt, fmtBig, fmtSignedPct, signClass, activeCurrency } from './ui/format'
+import { useStore, selectAccount } from '../lib/store'
+import { useMarket, useMarketSession } from '../lib/MarketContext'
+import { startPolling } from '../lib/polling'
+import { fmt, fmtBig, fmtSignedPct, signClass } from './ui/format'
 
-// ── Market session helper ───────────────────────────────────────
-// All times in NY (ET). Returns one of pre / regular / post / closed
-function getNYParts() {
-  const fmt = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York',
-    weekday: 'short', hour: 'numeric', minute: 'numeric', hour12: false,
-  })
-  const parts = fmt.formatToParts(new Date())
-  const get = (t) => parts.find((p) => p.type === t)?.value
-  const weekday = get('weekday')
-  const hour = parseInt(get('hour') || '0', 10)
-  const minute = parseInt(get('minute') || '0', 10)
-  const mins = hour * 60 + minute
-  return { weekday, hour, minute, mins, hhmm: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}` }
-}
-
-function getSession() {
-  const { weekday, mins, hhmm } = getNYParts()
-  const isWeekend = weekday === 'Sat' || weekday === 'Sun'
-  if (isWeekend) return { state: 'closed', label: 'CLOSED', next: 'Monday 04:00 ET', tone: 'text-ink-4 bg-white/[0.04]' }
-  if (mins < 240)   return { state: 'closed',  label: 'CLOSED',  next: '04:00 ET', tone: 'text-ink-4 bg-white/[0.04]', hhmm }
-  if (mins < 570)   return { state: 'pre',     label: 'PRE',     next: '09:30 ET', tone: 'text-info bg-info/10', hhmm }
-  if (mins < 960)   return { state: 'regular', label: 'OPEN',    next: '16:00 ET', tone: 'text-up bg-up/10', hhmm }
-  if (mins < 1200)  return { state: 'post',    label: 'POST',    next: '20:00 ET', tone: 'text-warn bg-warn/10', hhmm }
-  return { state: 'closed', label: 'CLOSED', next: 'next day 04:00 ET', tone: 'text-ink-4 bg-white/[0.04]', hhmm }
-}
+const sessionTone = { regular: 'text-up bg-up/10', pre: 'text-info bg-info/10', post: 'text-warn bg-warn/10', closed: 'text-ink-4 bg-white/[0.04]' }
 
 // ── Component ──────────────────────────────────────────────────
-export default function StatusBar({ control, health, authed = false }) {
-  const [clock, setClock] = useState(getNYParts())
-  const [session, setSession] = useState(getSession())
-  const [account, setAccount] = useState(null)
+function amount(value) {
+  return value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value)
+}
+
+export default function StatusBar({ control, authed = false }) {
+  const session = useMarketSession()
+  const { market, meta } = useMarket()
+  const snapshot = useStore(selectAccount)
+  const account = authed && snapshot?.market === market && snapshot.currency === meta.currency ? snapshot : null
+  const connected = useStore(state => state.wsConnected)
   const [latency, setLatency] = useState(null)
   const [online, setOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true)
   const [lastSync, setLastSync] = useState(null)
-
-  // Tick the clock once per second
-  useEffect(() => {
-    const t = setInterval(() => {
-      setClock(getNYParts())
-      setSession(getSession())
-    }, 1000)
-    return () => clearInterval(t)
-  }, [])
 
   // Browser online/offline events
   useEffect(() => {
@@ -60,40 +35,31 @@ export default function StatusBar({ control, health, authed = false }) {
     return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off) }
   }, [])
 
-  // Latency + (when authed) account snapshot. For anonymous users we measure
-  // latency against the public /api/health probe instead.
   useEffect(() => {
     let cancelled = false
     async function tick() {
       const t0 = performance.now()
       try {
-        if (authed) {
-          const a = await api.getAccount()
-          const ms = performance.now() - t0
-          if (cancelled) return
-          setAccount(a); setLatency(Math.round(ms)); setLastSync(Date.now())
-        } else {
-          await api.health()
-          if (cancelled) return
-          setAccount(null); setLatency(Math.round(performance.now() - t0)); setLastSync(Date.now())
-        }
+        await api.liveness()
+        if (cancelled) return
+        setLatency(Math.round(performance.now() - t0))
+        setLastSync(Date.now())
       } catch {
         if (!cancelled) setLatency(null)
       }
     }
-    tick()
-    const t = setInterval(tick, 15000)
-    return () => { cancelled = true; clearInterval(t) }
-  }, [authed])
+    const stop = startPolling(tick, 15000)
+    return () => { cancelled = true; stop() }
+  }, [])
 
-  const equity = account ? Number(account.equity) : null
-  const bp     = account ? Number(account.buying_power) : null
-  const lastEq = account ? Number(account.last_equity) : null
-  const dayPnl = equity != null && lastEq ? equity - lastEq : null
-  const dayPct = dayPnl != null && lastEq ? (dayPnl / lastEq) * 100 : null
-
-  const wsHealthy = health?.status === 'ok' && online
-  const isLive = control?.is_live
+  const equity = amount(account?.equity)
+  const bp = amount(account?.buying_power)
+  const dayPnl = amount(account?.day_pl)
+  const lastEq = equity != null && dayPnl != null ? equity - dayPnl : null
+  const dayPct = lastEq > 0 ? (dayPnl / lastEq) * 100 : null
+  const wsHealthy = online && (authed ? connected : latency != null)
+  const mode = market === 'in' ? 'paper' : control?.mode
+  const verified = mode && account?.mode === mode
 
   function lastSyncLabel() {
     if (!lastSync) return '—'
@@ -111,13 +77,14 @@ export default function StatusBar({ control, health, authed = false }) {
   return (
     <footer className="h-7 px-2 md:px-3 flex items-center gap-2 md:gap-3 text-2xs font-mono tabular border-t border-white/[0.06] bg-surf-1/85 backdrop-blur z-20 overflow-hidden">
       {/* Market session + clock */}
-      <span className={`inline-flex items-center gap-1.5 px-1.5 py-px rounded shrink-0 ${session.tone}`}>
+      <span title="Estimated weekday schedule. Excludes holidays, early closes and halts."
+        className={`inline-flex items-center gap-1.5 px-1.5 py-px rounded shrink-0 ${sessionTone[session.state]}`}>
         <span className={`w-1.5 h-1.5 rounded-full ${session.state === 'regular' ? 'bg-up soft-pulse' : session.state === 'pre' ? 'bg-info' : session.state === 'post' ? 'bg-warn' : 'bg-ink-5'}`} />
-        <span className="font-semibold tracking-wider">{session.label}</span>
+        <span className="font-semibold uppercase">{session.label} (est.)</span>
       </span>
       <span className="text-ink-3 shrink-0">
         <Clock size={10} className="inline-block -mt-0.5 mr-1" />
-        {clock.hhmm} <span className="text-ink-5">ET</span>
+        {session.time} <span className="text-ink-5">{session.zone}</span>
       </span>
       <span className="text-ink-5 hidden sm:inline">·</span>
       <span className="text-ink-4 hidden sm:inline shrink-0">→ {session.next}</span>
@@ -125,7 +92,7 @@ export default function StatusBar({ control, health, authed = false }) {
       {/* Connection */}
       <span className={`inline-flex items-center gap-1 ml-2 md:ml-3 shrink-0 ${wsHealthy ? 'text-up' : 'text-down'}`}>
         {wsHealthy ? <Wifi size={11} /> : <WifiOff size={11} />}
-        <span className="hidden sm:inline">{wsHealthy ? 'connected' : 'offline'}</span>
+        <span className="hidden sm:inline">{wsHealthy ? 'connected' : !online ? 'offline' : authed ? 'reconnecting' : 'unavailable'}</span>
       </span>
 
       {/* Latency */}
@@ -138,18 +105,18 @@ export default function StatusBar({ control, health, authed = false }) {
       <div className="flex-1 hidden lg:flex items-center justify-center gap-4 text-ink-3 min-w-0">
         {equity != null && (
           <>
-            <span><span className="text-ink-5 mr-1">EQ</span><span className="text-ink-1">{activeCurrency()}{fmtBig(equity)}</span></span>
-            <span><span className="text-ink-5 mr-1">BP</span>{activeCurrency()}{fmtBig(bp)}</span>
+            <span><span className="text-ink-5 mr-1">EQ</span><span className="text-ink-1">{meta.symbol}{fmtBig(equity)}</span></span>
+            {bp != null && <span><span className="text-ink-5 mr-1">BP</span>{meta.symbol}{fmtBig(bp)}</span>}
             {dayPnl != null && (
               <span className="inline-flex items-center gap-1">
                 <span className="text-ink-5">PnL</span>
                 <span className={signClass(dayPnl)}>
-                  {dayPnl >= 0 ? '+' : ''}${fmt(Math.abs(dayPnl))} ({fmtSignedPct(dayPct)})
+                  {dayPnl >= 0 ? '+' : '-'}{meta.symbol}{fmt(Math.abs(dayPnl))}{dayPct != null && ` (${fmtSignedPct(dayPct)})`}
                 </span>
               </span>
             )}
-            <span className={`text-2xs px-1.5 py-px rounded ${isLive ? 'bg-down/15 text-down' : 'bg-up/15 text-up'}`}>
-              {isLive ? 'LIVE' : 'PAPER'}
+            <span className={`text-2xs px-1.5 py-px rounded ${!verified ? 'text-warn' : mode === 'live' ? 'bg-down/15 text-down' : 'bg-up/15 text-up'}`}>
+              {verified ? mode.toUpperCase() : 'UNKNOWN'}
             </span>
           </>
         )}
@@ -157,7 +124,7 @@ export default function StatusBar({ control, health, authed = false }) {
       <div className="flex-1 lg:hidden" />
 
       {/* Right: last sync + ⌘K hint */}
-      <span className="text-ink-5 hidden md:inline shrink-0">sync {lastSyncLabel()}</span>
+      <span className="text-ink-5 hidden md:inline shrink-0">ping {lastSyncLabel()}</span>
       <button
         onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, ctrlKey: true, bubbles: true }))}
         className="hidden sm:inline-flex items-center gap-1 text-ink-4 hover:text-accent transition shrink-0"

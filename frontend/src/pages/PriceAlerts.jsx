@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { BellRing, Plus, Trash2, CheckCircle, Clock } from 'lucide-react'
-import { api, connectWebSocket } from '../lib/api'
+import { api } from '../lib/api'
+import { useStore } from '../lib/store'
+import { toast } from '../lib/toast'
 import { currencySymbolOf } from '../lib/MarketContext'
 import { startPolling } from '../lib/polling'
 import {
@@ -14,24 +16,36 @@ export default function PriceAlerts() {
   const [showCreate, setShowCreate] = useState(false)
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
+  const latest = useRef(0)
 
   async function load() {
-    try { setAlerts(await api.listPriceAlerts()); setFailed(false) }
-    catch { setFailed(true) }
-    finally { setLoading(false) }
+    const request = ++latest.current
+    try {
+      const rows = await api.listPriceAlerts()
+      if (request !== latest.current) return
+      setAlerts(rows)
+      setFailed(false)
+    } catch {
+      if (request === latest.current) setFailed(true)
+    } finally {
+      if (request === latest.current) setLoading(false)
+    }
   }
 
   useEffect(() => {
     const stop = startPolling(load, 15000)
-    const ws = connectWebSocket((msg) => {
-      if (msg.type === 'price_alert_triggered') load()
+    const unsubscribe = useStore.subscribe((state, previous) => {
+      const message = state.wsLastMessage
+      if (message !== previous.wsLastMessage && message?.type === 'price_alert_triggered') load()
     })
-    return () => { stop(); ws.close() }
+    return () => { stop(); unsubscribe(); latest.current++ }
   }, [])
 
   async function remove(id) {
-    await api.deletePriceAlert(id)
-    load()
+    try {
+      await api.deletePriceAlert(id)
+      await load()
+    } catch (error) { toast.apiError(error, 'Could not delete price alert') }
   }
 
   const active = alerts.filter((a) => !a.triggered)

@@ -1,6 +1,7 @@
 import { Component } from 'react'
 import { AlertOctagon, RefreshCw, Home } from 'lucide-react'
 import { Card, Button } from './ui/primitives'
+import { reportRouteError } from '../lib/api'
 
 // Route-level error boundary. Wraps <Outlet/> so a crash in one page doesn't
 // take down the sidebar, top bar, or other navigation chrome — the user can
@@ -12,7 +13,7 @@ export default class ErrorBoundary extends Component {
 
   componentDidCatch(err, info) {
     this.setState({ info })
-    // Surface to console for now; hook into Sentry/observability here later.
+    reportRouteError()
     console.error('Route error:', err, info)
   }
 

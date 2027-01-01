@@ -72,6 +72,6 @@ services:
 
 databases:
   - name: lodestar-db
-    plan: free               # 1 GB, expires after 90 days
+    plan: free               # Check the database expiry date in Render
     region: oregon
     postgresMajorVersion: "16"

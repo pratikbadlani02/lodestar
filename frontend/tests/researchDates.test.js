@@ -1,6 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { calendarDay, dividendGrowth, chartBars } from '../src/lib/researchDates.js'
+import { calendarDay, dividendGrowth, chartBars, exchangeSession } from '../src/lib/researchDates.js'
+
+test('estimated sessions use exchange-local clocks, exclusive closes and US daylight saving time', () => {
+  const session = (market, time) => exchangeSession(market, new Date(time))
+  assert.equal(session('in', '2026-06-01T02:00Z').state, 'closed')
+  assert.equal(session('in', '2026-06-01T03:30Z').state, 'pre')
+  assert.equal(session('in', '2026-06-01T03:45Z').time, '09:15')
+  assert.equal(session('in', '2026-06-01T03:45Z').state, 'regular')
+  assert.equal(session('in', '2026-06-01T10:00Z').state, 'closed')
+  assert.equal(session('us', '2026-06-01T13:30Z').state, 'regular')
+  assert.equal(session('us', '2026-01-05T13:30Z').state, 'pre')
+  assert.equal(session('us', '2026-01-05T21:00Z').state, 'post')
+  assert.equal(session('us', '2026-01-05T05:00Z').time, '00:00')
+  assert.equal(session('us', '2026-01-03T16:00Z').state, 'closed')
+  assert.equal(session('in', '2026-01-03T06:00Z').state, 'closed')
+})
 
 test('calendar labels preserve exchange dates and accept Unix seconds', () => {
   assert.equal(calendarDay('2025-01-02T00:00:00+05:30'), '2025-01-02')
