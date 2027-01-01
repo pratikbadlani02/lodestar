@@ -37,7 +37,7 @@ function Growth() {
   const money = value => meta.symbol + value.toLocaleString(market === 'in' ? 'en-IN' : 'en-US', { maximumFractionDigits: 2 })
   return (
     <>
-      <p className="text-sm text-ink-2">Start with {money(10000)}. Compare a 1% fee with a 0.1% fee at the same gross return. How does the gap change over time?</p>
+      <p className="text-sm text-ink-2">Start with {money(10000)}. Compare the balance before fees with the selected annual fee at the same gross return. How does the gap change over time?</p>
       <div className="grid grid-cols-2 gap-x-5 gap-y-2 my-5">
         <Slider label="Years" value={years} change={setYears} min={1} max={40} unit="" />
         <Slider label="Gross return" value={growth} change={setGrowth} min={-10} max={15} step={0.5} />
